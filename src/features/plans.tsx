@@ -1,11 +1,11 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 
-import { Button, Chips, EmptyState, ErrorNote, ProgressBar, Screen, Skeleton, Tag, Txt } from '@/components/ui';
+import { Button, Chips, EmptyState, ErrorNote, MonthSwitcher, ProgressBar, Screen, Skeleton, Tag, Txt } from '@/components/ui';
 import { useAppData, useRemote } from '@/lib/data';
 import { formatDate, formatMoney, formatMonth } from '@/lib/format';
 import { fonts, radius, space, useColors } from '@/lib/theme';
-import { addMonths, monthOf, today } from '@/shared/dates';
+import { addMonths, monthOf } from '@/shared/dates';
 import type { PlanSummary } from '@/shared/types';
 
 import { type Column, Row, SearchField, Segmented, Select, Table } from './desktop/controls';
@@ -22,8 +22,27 @@ function isActive(p: PlanSummary) {
 
 const paidCount = (p: PlanSummary) => p.schedule.filter((i) => i.paid).length;
 
+// The plan as seen from the selected month: current installment, what is left and whether it was settled by then.
+function atMonth(plan: PlanSummary, month: string): PlanSummary {
+  const currentNumber = plan.schedule
+    .filter((i) => monthOf(i.billingMonth) <= month)
+    .reduce((max, i) => Math.max(max, i.number), 0);
+  const remaining = plan.schedule.filter((i) => i.number > currentNumber);
+  const current = plan.schedule.find((i) => i.number === currentNumber) ?? plan.schedule[0];
+  return {
+    ...plan,
+    currentNumber,
+    installmentCents: current?.amountCents ?? 0,
+    remainingCents: remaining.reduce((sum, i) => sum + i.amountCents, 0),
+    remainingCount: remaining.length,
+    settledOn: plan.settledOn && monthOf(plan.settledOn) <= month ? plan.settledOn : null,
+  };
+}
+
 function usePlans() {
-  const { data, error } = useRemote<PlanSummary[]>('/installments');
+  const { data: raw, error } = useRemote<PlanSummary[]>('/installments');
+  const { month } = useAppData();
+  const data = useMemo(() => raw?.map((p) => atMonth(p, month)), [raw, month]);
   const [tab, setTab] = useState<Tab>('active');
   const [search, setSearch] = useState('');
   const [account, setAccount] = useState<string | null>(null);
@@ -35,7 +54,7 @@ function usePlans() {
   const settled = all.filter((p) => !isActive(p));
   const shown = tab === 'active' ? active : tab === 'settled' ? settled : all;
   const filtering = Boolean(account || query);
-  return { data, error, tab, setTab, search, setSearch, account, setAccount, filtering, active, settled, all, shown };
+  return { data, error, month, tab, setTab, search, setSearch, account, setAccount, filtering, active, settled, all, shown };
 }
 
 function StatusTag({ plan }: { plan: PlanSummary }) {
@@ -74,9 +93,8 @@ function Progress({ plan }: { plan: PlanSummary }) {
 }
 
 // What the active plans bill in each of the next months, and how much of it is still unpaid.
-function Forecast({ plans }: { plans: PlanSummary[] }) {
+function Forecast({ plans, first }: { plans: PlanSummary[]; first: string }) {
   const c = useColors();
-  const first = monthOf(today());
   const months = Array.from({ length: FORECAST_MONTHS }, (_, i) => addMonths(first, i));
   const items = plans.flatMap((p) => p.schedule);
   return (
@@ -157,7 +175,7 @@ export function DesktopPlans() {
           {p.active.length} parcelamentos ativos · {formatMoney(due)} a pagar nas próximas parcelas
         </Txt>
       </View>
-      {p.data && <Forecast plans={p.active} />}
+      {p.data && <Forecast plans={p.active} first={p.month} />}
       <ErrorNote>{p.error}</ErrorNote>
       <Table columns={COLUMNS}>
         {!p.data || !lookups ? (
@@ -214,11 +232,12 @@ export function DesktopPlans() {
 
 export function MobilePlans() {
   const c = useColors();
-  const { lookups } = useAppData();
+  const { lookups, shiftMonth } = useAppData();
   const actions = useEntryActions();
   const p = usePlans();
   return (
     <Screen>
+      <MonthSwitcher month={p.month} onShift={shiftMonth} />
       <View style={styles.between}>
         <Txt size={24} weight={800}>
           Parcelamentos
@@ -257,7 +276,7 @@ export function MobilePlans() {
         <Skeleton height={200} r={18} />
       ) : (
         <>
-          <Forecast plans={p.active} />
+          <Forecast plans={p.active} first={p.month} />
           {p.shown.length === 0 ? (
             <EmptyState
               icon="card-outline"

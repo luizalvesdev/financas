@@ -471,6 +471,15 @@ export function PlanDetail({ id, layout, header, onDone }: { id: string; layout:
     await run(() => api(`/installments/${plan.id}/settle`, { method: 'POST', body: { lastNumber: current.number } }));
   };
 
+  const unsettle = async () => {
+    const ok = await ask({
+      title: 'Desquitar parcelamento?',
+      message: 'As parcelas quitadas voltam para os lançamentos dos seus meses e a parcela em que quitou volta ao valor normal.',
+      action: 'Desquitar',
+    });
+    if (ok) await run(() => api(`/installments/${plan.id}/settle`, { method: 'DELETE' }));
+  };
+
   const remove = async () => {
     const ok = await ask({
       title: 'Apagar parcelamento?',
@@ -584,7 +593,11 @@ export function PlanDetail({ id, layout, header, onDone }: { id: string; layout:
     </>
   );
 
-  const action = canSettle ? <Button title={`Quitar na parcela ${current.number}`} onPress={settle} loading={busy} full /> : null;
+  const action = canSettle ? (
+    <Button title={`Quitar na parcela ${current.number}`} onPress={settle} loading={busy} full />
+  ) : plan.settledOn && hasSettledRows ? (
+    <Button title="Desquitar parcelamento" variant="outline" onPress={unsettle} loading={busy} full />
+  ) : null;
 
   if (layout === 'drawer') {
     return (

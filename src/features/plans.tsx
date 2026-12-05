@@ -15,6 +15,7 @@ import { useEntryActions } from './navigation';
 type Tab = 'active' | 'settled' | 'all';
 
 const FORECAST_MONTHS = 6;
+const PAGE_SIZE = 10;
 
 function isActive(p: PlanSummary) {
   return !p.settledOn && p.remainingCount > 0;
@@ -54,7 +55,28 @@ function usePlans() {
   const settled = all.filter((p) => !isActive(p));
   const shown = tab === 'active' ? active : tab === 'settled' ? settled : all;
   const filtering = Boolean(account || query);
-  return { data, error, month, tab, setTab, search, setSearch, account, setAccount, filtering, active, settled, all, shown };
+  // Changing what is listed goes back to the first page.
+  const listKey = `${tab}|${account}|${query}|${month}`;
+  const [paging, setPaging] = useState({ key: listKey, page: 0 });
+  const pages = Math.max(1, Math.ceil(shown.length / PAGE_SIZE));
+  const page = paging.key === listKey ? Math.min(paging.page, pages - 1) : 0;
+  const visible = shown.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
+  const setPage = (next: number) => setPaging({ key: listKey, page: next });
+  return { data, error, month, tab, setTab, search, setSearch, account, setAccount, filtering, active, settled, all, shown, visible, page, pages, setPage };
+}
+
+function Pager({ page, pages, onChange }: { page: number; pages: number; onChange: (page: number) => void }) {
+  const c = useColors();
+  if (pages < 2) return null;
+  return (
+    <View style={styles.between}>
+      <Button title="Anterior" variant="outline" size="sm" onPress={() => onChange(page - 1)} disabled={page === 0} />
+      <Txt size={14} color={c.text2}>
+        Página {page + 1} de {pages}
+      </Txt>
+      <Button title="Próxima" variant="outline" size="sm" onPress={() => onChange(page + 1)} disabled={page >= pages - 1} />
+    </View>
+  );
 }
 
 function StatusTag({ plan }: { plan: PlanSummary }) {
@@ -187,7 +209,7 @@ export function DesktopPlans() {
             text={p.filtering ? 'Nenhum resultado para esses filtros.' : undefined}
           />
         ) : (
-          p.shown.map((plan) => (
+          p.visible.map((plan) => (
             <Row
               key={plan.id}
               columns={COLUMNS}
@@ -226,6 +248,7 @@ export function DesktopPlans() {
           ))
         )}
       </Table>
+      <Pager page={p.page} pages={p.pages} onChange={p.setPage} />
     </DesktopPage>
   );
 }
@@ -285,7 +308,7 @@ export function MobilePlans() {
             />
           ) : (
             <View style={[styles.group, { backgroundColor: c.surface, borderColor: c.line }]}>
-              {p.shown.map((plan, i) => (
+              {p.visible.map((plan, i) => (
                 <Pressable
                   key={plan.id}
                   onPress={() => actions.openPlan(plan.id)}
@@ -304,6 +327,7 @@ export function MobilePlans() {
               ))}
             </View>
           )}
+          <Pager page={p.page} pages={p.pages} onChange={p.setPage} />
         </>
       )}
     </Screen>

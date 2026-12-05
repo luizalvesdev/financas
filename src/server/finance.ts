@@ -186,7 +186,7 @@ const expenseColumns = {
   installmentsCount: installmentPlans.installmentsCount,
   purchasedOn: installmentPlans.purchasedOn,
   // The settling installment is the last one left in a settled plan.
-  settledPlan: sql<boolean>`coalesce(${installmentPlans.settledOn} is not null and ${expenses.installmentNumber} = (select max(e.installment_number) from expenses e where e.installment_plan_id = ${expenses.installmentPlanId}), false)`,
+  settledPlan: sql<boolean>`coalesce(${installmentPlans.settledOn} is not null and ${expenses.installmentNumber} = (select max(e.installment_number) from expenses e where e.installment_plan_id = ${expenses.installmentPlanId} and e.deleted_at is null), false)`,
   recurrenceActive: recurringExpenses.active,
   recurrenceEndsOn: recurringExpenses.endsOn,
 };
@@ -1015,7 +1015,7 @@ export async function getPlan(hid: string, id: string): Promise<InstallmentPlan>
     .from(installmentPlans)
     .where(and(eq(installmentPlans.id, id), eq(installmentPlans.householdId, hid)));
   if (!plan) notFound();
-  const installments = await db
+  const rows = await db
     .select({
       id: expenses.id,
       number: expenses.installmentNumber,
@@ -1023,10 +1023,17 @@ export async function getPlan(hid: string, id: string): Promise<InstallmentPlan>
       spentOn: expenses.spentOn,
       billingMonth: expenses.billingMonth,
       paid: expenses.paid,
+      deletedAt: expenses.deletedAt,
     })
     .from(expenses)
-    .where(and(eq(expenses.installmentPlanId, id), isNull(expenses.deletedAt)))
+    .where(eq(expenses.installmentPlanId, id))
     .orderBy(asc(expenses.installmentNumber));
+  // Settling soft deletes the later installments: they leave the entries but stay in the plan.
+  const lastLive = rows.reduce((max, i) => (i.deletedAt ? max : Math.max(max, i.number ?? 0)), 0);
+  const installments = rows
+    .map(({ deletedAt, ...i }) => ({ ...i, settled: Boolean(plan.settledOn && deletedAt && (i.number ?? 0) > lastLive), deletedAt }))
+    .filter((i) => i.settled || !i.deletedAt)
+    .map(({ deletedAt, ...i }) => i);
   return {
     id: plan.id,
     description: plan.description,
@@ -1048,8 +1055,7 @@ export async function settlePlan(hid: string, id: string, lastNumber: number): P
   if (lastNumber < 1 || lastNumber > plan.installmentsCount) {
     throw new StatusError(400, 'Parcela inválida');
   }
-  const kept = plan.installments.filter((i) => i.number <= lastNumber);
-  const settling = kept.find((i) => i.number === lastNumber);
+  const settling = plan.installments.find((i) => i.number === lastNumber);
   if (!settling) throw new StatusError(400, 'Parcela inválida');
   // The payoff is paid along with the settling installment, so it is added to its amount.
   // Installments already marked as paid were counted in their own month.
@@ -1058,14 +1064,17 @@ export async function settlePlan(hid: string, id: string, lastNumber: number): P
     .reduce((sum, i) => sum + i.amountCents, 0);
   const db = getDb();
   await db.batch([
-    db.delete(expenses).where(and(eq(expenses.installmentPlanId, id), gt(expenses.installmentNumber, lastNumber))),
+    db
+      .update(expenses)
+      .set({ deletedAt: new Date(), updatedAt: new Date() })
+      .where(and(eq(expenses.installmentPlanId, id), gt(expenses.installmentNumber, lastNumber), isNull(expenses.deletedAt))),
     db
       .update(expenses)
       .set({ amountCents: settling.amountCents + payoffCents, updatedAt: new Date() })
       .where(eq(expenses.id, settling.id)),
     db
       .update(installmentPlans)
-      .set({ settledOn: today(), totalCents: kept.reduce((sum, i) => sum + i.amountCents, payoffCents) })
+      .set({ settledOn: today() })
       .where(eq(installmentPlans.id, id)),
   ]);
 }

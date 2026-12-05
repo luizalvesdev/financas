@@ -437,6 +437,7 @@ export function PlanDetail({ id, layout, header, onDone }: { id: string; layout:
   const current = [...plan.installments].reverse().find((i) => i.billingMonth <= thisMonth) ?? plan.installments[0];
   const remaining = plan.installments.filter((i) => current && i.number > current.number);
   const remainingCents = remaining.reduce((s, i) => s + i.amountCents, 0);
+  const payoffCents = remaining.filter((i) => !i.paid).reduce((s, i) => s + i.amountCents, 0);
   const paidCount = plan.installments.filter((i) => i.paid).length;
   const category = lookups.categories.find((x) => x.id === plan.categoryId)?.name;
   const account = lookups.accounts.find((x) => x.id === plan.accountId)?.name;
@@ -462,8 +463,8 @@ export function PlanDetail({ id, layout, header, onDone }: { id: string; layout:
     const first = current.number + 1;
     const ok = await ask({
       title: `Quitar na parcela ${current.number}?`,
-      message: `As parcelas ${first}/${plan.installmentsCount} a ${plan.installmentsCount}/${plan.installmentsCount} (${formatMoney(remainingCents)}) serão apagadas. Essa ação não pode ser desfeita.`,
-      action: `Quitar e apagar ${remaining.length} parcela${remaining.length > 1 ? 's' : ''}`,
+      message: `As parcelas ${first}/${plan.installmentsCount} a ${plan.installmentsCount}/${plan.installmentsCount} serão apagadas${payoffCents > 0 ? ` e a parcela ${current.number}/${plan.installmentsCount} passará a ${formatMoney(current.amountCents + payoffCents)}` : ''}. Essa ação não pode ser desfeita.`,
+      action: 'Quitar parcelamento',
     });
     if (!ok) return;
     await run(() => api(`/installments/${plan.id}/settle`, { method: 'POST', body: { lastNumber: current.number } }));

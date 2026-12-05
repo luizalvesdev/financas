@@ -52,6 +52,8 @@ export type Expense = {
   installmentNumber: number | null;
   installmentsCount: number | null;
   purchasedOn: string | null;
+  // This installment paid off its plan early.
+  settledPlan: boolean;
 };
 
 export type Income = {

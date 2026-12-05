@@ -521,6 +521,7 @@ function ExpenseMarks({ expense: e }: { expense: Expense }) {
   return (
     <>
       {e.installmentNumber ? <Tag tone="primary">{`${e.installmentNumber}/${e.installmentsCount}`}</Tag> : null}
+      {e.settledPlan ? <Tag tone="ok">parcelamento quitado</Tag> : null}
       {e.purchasedOn && e.purchasedOn.slice(0, 7) !== e.billingMonth.slice(0, 7) ? <Tag>{`compra ${formatShortDate(e.purchasedOn)}`}</Tag> : null}
       {e.recurringExpenseId ? <Ionicons name="repeat" size={14} color={c.text3} /> : null}
     </>

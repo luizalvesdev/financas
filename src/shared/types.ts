@@ -116,7 +116,7 @@ export type InstallmentPlan = {
   paymentMethod: PaymentMethod;
   accountId: string | null;
   memberId: string;
-  installments: { id: string; number: number; amountCents: number; spentOn: string; billingMonth: string; paid: boolean }[];
+  installments: { id: string; number: number; amountCents: number; spentOn: string; billingMonth: string; paid: boolean; settled: boolean }[];
 };
 
 export type PlanUpdate = {

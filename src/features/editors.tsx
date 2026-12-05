@@ -434,11 +434,12 @@ export function PlanDetail({ id, layout, header, onDone }: { id: string; layout:
 
   const thisMonth = monthStart(monthOf(today()));
   // The current installment is the latest one already billed (this month or before).
-  const current = [...plan.installments].reverse().find((i) => i.billingMonth <= thisMonth) ?? plan.installments[0];
-  const remaining = plan.installments.filter((i) => current && i.number > current.number);
+  const live = plan.installments.filter((i) => !i.settled);
+  const current = [...live].reverse().find((i) => i.billingMonth <= thisMonth) ?? live[0];
+  const remaining = live.filter((i) => current && i.number > current.number);
   const remainingCents = remaining.reduce((s, i) => s + i.amountCents, 0);
   const payoffCents = remaining.filter((i) => !i.paid).reduce((s, i) => s + i.amountCents, 0);
-  const paidCount = plan.installments.filter((i) => i.paid).length;
+  const paidCount = plan.installments.filter((i) => i.paid || i.settled).length;
   const category = lookups.categories.find((x) => x.id === plan.categoryId)?.name;
   const account = lookups.accounts.find((x) => x.id === plan.accountId)?.name;
   const canSettle = !plan.settledOn && remaining.length > 0 && current;
@@ -463,7 +464,7 @@ export function PlanDetail({ id, layout, header, onDone }: { id: string; layout:
     const first = current.number + 1;
     const ok = await ask({
       title: `Quitar na parcela ${current.number}?`,
-      message: `As parcelas ${first}/${plan.installmentsCount} a ${plan.installmentsCount}/${plan.installmentsCount} serão apagadas${payoffCents > 0 ? ` e a parcela ${current.number}/${plan.installmentsCount} passará a ${formatMoney(current.amountCents + payoffCents)}` : ''}. Essa ação não pode ser desfeita.`,
+      message: `As parcelas ${first}/${plan.installmentsCount} a ${plan.installmentsCount}/${plan.installmentsCount} sairão dos lançamentos${payoffCents > 0 ? ` e a parcela ${current.number}/${plan.installmentsCount} passará a ${formatMoney(current.amountCents + payoffCents)}` : ''}. Essa ação não pode ser desfeita.`,
       action: 'Quitar parcelamento',
     });
     if (!ok) return;
@@ -480,7 +481,8 @@ export function PlanDetail({ id, layout, header, onDone }: { id: string; layout:
     if (ok && (await run(() => api(`/installments/${plan.id}`, { method: 'DELETE' })))) onDone?.();
   };
 
-  const lastKept = plan.installments.at(-1)?.number ?? 0;
+  const lastKept = live.at(-1)?.number ?? 0;
+  const hasSettledRows = live.length < plan.installments.length;
 
   const body = (
     <>
@@ -532,11 +534,15 @@ export function PlanDetail({ id, layout, header, onDone }: { id: string; layout:
                 <Txt size={16} weight={700} numeric>
                   {formatMoney(i.amountCents)}
                 </Txt>
-                <PaidToggle
-                  paid={i.paid}
-                  disabled={busy}
-                  onPress={() => run(() => api('/expenses/paid', { method: 'POST', body: { ids: [i.id], paid: !i.paid } }))}
-                />
+                {i.settled ? (
+                  <Tag tone="ok">quitada</Tag>
+                ) : (
+                  <PaidToggle
+                    paid={i.paid}
+                    disabled={busy}
+                    onPress={() => run(() => api('/expenses/paid', { method: 'POST', body: { ids: [i.id], paid: !i.paid } }))}
+                  />
+                )}
               </View>
             </View>
           );
@@ -545,7 +551,8 @@ export function PlanDetail({ id, layout, header, onDone }: { id: string; layout:
 
       {plan.settledOn && lastKept < plan.installmentsCount && (
         <Note tone="primary">
-          As parcelas {lastKept + 1}/{plan.installmentsCount} a {plan.installmentsCount}/{plan.installmentsCount} foram removidas ao quitar.
+          As parcelas {lastKept + 1}/{plan.installmentsCount} a {plan.installmentsCount}/{plan.installmentsCount}{' '}
+          {hasSettledRows ? `foram quitadas junto com a parcela ${lastKept} e saíram dos lançamentos.` : 'foram removidas ao quitar.'}
         </Note>
       )}
 

@@ -1079,6 +1079,46 @@ export async function settlePlan(hid: string, id: string, lastNumber: number): P
   ]);
 }
 
+export async function unsettlePlan(hid: string, id: string): Promise<void> {
+  const plan = await getPlan(hid, id);
+  if (!plan.settledOn) throw new StatusError(400, 'Parcelamento não está quitado');
+  const restored = plan.installments.filter((i) => i.settled);
+  const settling = plan.installments.filter((i) => !i.settled).at(-1);
+  // Plans settled before the installments were soft deleted have nothing left to restore.
+  if (!restored.length || !settling) throw new StatusError(400, 'Não há parcelas para restaurar');
+  // Takes back what settling added: the restored installments that were not already paid.
+  const payoffCents = restored.filter((i) => !i.paid).reduce((sum, i) => sum + i.amountCents, 0);
+  const amountCents = settling.amountCents - payoffCents;
+  if (amountCents <= 0) {
+    throw new StatusError(400, `O valor da parcela ${settling.number} foi alterado. Ajuste antes de desquitar`);
+  }
+  const db = getDb();
+  await db.batch([
+    db
+      .update(expenses)
+      .set({ deletedAt: null, updatedAt: new Date() })
+      .where(
+        inArray(
+          expenses.id,
+          restored.map((i) => i.id),
+        ),
+      ),
+    db.update(expenses).set({ amountCents, updatedAt: new Date() }).where(eq(expenses.id, settling.id)),
+    // The plan may have been edited while settled, which only reaches the installments that were left.
+    db
+      .update(expenses)
+      .set({
+        description: plan.description,
+        categoryId: plan.categoryId,
+        paymentMethod: plan.paymentMethod,
+        accountId: plan.accountId,
+        memberId: plan.memberId,
+      })
+      .where(and(eq(expenses.installmentPlanId, id), isNull(expenses.deletedAt))),
+    db.update(installmentPlans).set({ settledOn: null }).where(eq(installmentPlans.id, id)),
+  ]);
+}
+
 function sorted(items: Breakdown[]): Breakdown[] {
   return items.sort((a, b) => b.cents - a.cents);
 }

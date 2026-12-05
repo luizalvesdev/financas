@@ -269,6 +269,11 @@ const routes: Route[] = [
     },
   },
   {
+    method: 'DELETE',
+    pattern: new RegExp(`^installments/${ID}/settle$`),
+    handler: async (request, [id]) => (await finance.unsettlePlan(await hidOf(request), uuid.parse(id)), ok()),
+  },
+  {
     method: 'GET',
     pattern: /^recurring$/,
     handler: async (request) => json(await finance.listRecurring(await hidOf(request))),

@@ -185,6 +185,8 @@ const expenseColumns = {
   installmentNumber: expenses.installmentNumber,
   installmentsCount: installmentPlans.installmentsCount,
   purchasedOn: installmentPlans.purchasedOn,
+  // The settling installment is the last one left in a settled plan.
+  settledPlan: sql<boolean>`coalesce(${installmentPlans.settledOn} is not null and ${expenses.installmentNumber} = (select max(e.installment_number) from expenses e where e.installment_plan_id = ${expenses.installmentPlanId}), false)`,
   recurrenceActive: recurringExpenses.active,
   recurrenceEndsOn: recurringExpenses.endsOn,
 };
@@ -1047,12 +1049,23 @@ export async function settlePlan(hid: string, id: string, lastNumber: number): P
     throw new StatusError(400, 'Parcela inválida');
   }
   const kept = plan.installments.filter((i) => i.number <= lastNumber);
+  const settling = kept.find((i) => i.number === lastNumber);
+  if (!settling) throw new StatusError(400, 'Parcela inválida');
+  // The payoff is paid along with the settling installment, so it is added to its amount.
+  // Installments already marked as paid were counted in their own month.
+  const payoffCents = plan.installments
+    .filter((i) => i.number > lastNumber && !i.paid)
+    .reduce((sum, i) => sum + i.amountCents, 0);
   const db = getDb();
   await db.batch([
     db.delete(expenses).where(and(eq(expenses.installmentPlanId, id), gt(expenses.installmentNumber, lastNumber))),
     db
+      .update(expenses)
+      .set({ amountCents: settling.amountCents + payoffCents, updatedAt: new Date() })
+      .where(eq(expenses.id, settling.id)),
+    db
       .update(installmentPlans)
-      .set({ settledOn: today(), totalCents: kept.reduce((sum, i) => sum + i.amountCents, 0) || plan.totalCents })
+      .set({ settledOn: today(), totalCents: kept.reduce((sum, i) => sum + i.amountCents, payoffCents) })
       .where(eq(installmentPlans.id, id)),
   ]);
 }

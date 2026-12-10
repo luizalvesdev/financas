@@ -9,7 +9,7 @@ import { api } from '@/lib/api';
 import { useAppData, useRemote } from '@/lib/data';
 import { formatDate, formatMoney, formatMonth } from '@/lib/format';
 import { radius, space, useColors } from '@/lib/theme';
-import { monthOf, monthStart, today } from '@/shared/dates';
+import { monthStart, today } from '@/shared/dates';
 import {
   type Draft,
   type Expense,
@@ -230,7 +230,7 @@ export function EditIncome({ id, ...props }: EditorProps & { id: string }) {
         amountCents: income.amountCents,
         receivedOn: income.receivedOn,
         memberId: income.memberId,
-        recurring: false,
+        recurring: income.recurrenceContinues,
       }}
       bottom={
         <View style={{ gap: 10 }}>
@@ -424,25 +424,29 @@ function PlanEditCard({ plan, lookups, onError }: { plan: InstallmentPlan; looku
 export function PlanDetail({ id, layout, header, onDone }: { id: string; layout: FormLayout; header?: ReactNode; onDone?: () => void }) {
   const c = useColors();
   const ask = useConfirm();
-  const { lookups, changed } = useAppData();
+  const { lookups, changed, month } = useAppData();
   const { data: plan, error } = useRemote<InstallmentPlan>(`/installments/${id}`);
+  // Installment tapped to settle from; it only holds for the plan and month it was picked in.
+  const [picked, setPicked] = useState<{ key: string; number: number } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   if (error) return <View style={{ padding: space.lg }}><ErrorNote>{error}</ErrorNote></View>;
   if (!plan || !lookups) return <Spinner />;
 
-  const thisMonth = monthStart(monthOf(today()));
-  // The current installment is the latest one already billed (this month or before).
+  // The current installment is the latest one billed by the selected month.
   const live = plan.installments.filter((i) => !i.settled);
-  const current = [...live].reverse().find((i) => i.billingMonth <= thisMonth) ?? live[0];
-  const remaining = live.filter((i) => current && i.number > current.number);
+  const current = [...live].reverse().find((i) => i.billingMonth <= monthStart(month)) ?? live[0];
+  const pickKey = `${id}|${month}`;
+  // Settling starts at the current installment unless another one was tapped.
+  const target = (picked?.key === pickKey && live.find((i) => i.number === picked.number)) || current;
+  const remaining = live.filter((i) => target && i.number > target.number);
   const remainingCents = remaining.reduce((s, i) => s + i.amountCents, 0);
   const payoffCents = remaining.filter((i) => !i.paid).reduce((s, i) => s + i.amountCents, 0);
   const paidCount = plan.installments.filter((i) => i.paid || i.settled).length;
   const category = lookups.categories.find((x) => x.id === plan.categoryId)?.name;
   const account = lookups.accounts.find((x) => x.id === plan.accountId)?.name;
-  const canSettle = !plan.settledOn && remaining.length > 0 && current;
+  const canSettle = !plan.settledOn && remaining.length > 0 && target;
 
   const run = async (action: () => Promise<unknown>) => {
     setBusy(true);
@@ -460,15 +464,15 @@ export function PlanDetail({ id, layout, header, onDone }: { id: string; layout:
   };
 
   const settle = async () => {
-    if (!current) return;
-    const first = current.number + 1;
+    if (!target) return;
+    const first = target.number + 1;
     const ok = await ask({
-      title: `Quitar na parcela ${current.number}?`,
-      message: `As parcelas ${first}/${plan.installmentsCount} a ${plan.installmentsCount}/${plan.installmentsCount} sairão dos lançamentos${payoffCents > 0 ? ` e a parcela ${current.number}/${plan.installmentsCount} passará a ${formatMoney(current.amountCents + payoffCents)}` : ''}. Essa ação não pode ser desfeita.`,
+      title: `Quitar na parcela ${target.number}?`,
+      message: `As parcelas ${first}/${plan.installmentsCount} a ${plan.installmentsCount}/${plan.installmentsCount} sairão dos lançamentos${payoffCents > 0 ? ` e a parcela ${target.number}/${plan.installmentsCount} passará a ${formatMoney(target.amountCents + payoffCents)}` : ''}. Dá para desquitar depois.`,
       action: 'Quitar parcelamento',
     });
     if (!ok) return;
-    await run(() => api(`/installments/${plan.id}/settle`, { method: 'POST', body: { lastNumber: current.number } }));
+    await run(() => api(`/installments/${plan.id}/settle`, { method: 'POST', body: { lastNumber: target.number } }));
   };
 
   const unsettle = async () => {
@@ -513,6 +517,11 @@ export function PlanDetail({ id, layout, header, onDone }: { id: string; layout:
       </Card>
 
       <SectionTitle>Parcelas</SectionTitle>
+      {!plan.settledOn && live.length > 1 && (
+        <Txt size={13} color={c.text3}>
+          Toque numa parcela para quitar a partir dela.
+        </Txt>
+      )}
       <View style={[styles.group, { backgroundColor: c.surface, borderColor: c.line }]}>
         {plan.installments.map((i, index) => {
           const isCurrent = i.number === current?.number;
@@ -522,9 +531,13 @@ export function PlanDetail({ id, layout, header, onDone }: { id: string; layout:
               style={[
                 styles.row,
                 index > 0 && { borderTopWidth: 1, borderTopColor: c.line },
-                isCurrent && { backgroundColor: c.primaryBg },
+                i.number === target?.number && { backgroundColor: c.primaryBg },
               ]}>
-              <View style={{ flex: 1 }}>
+              <Pressable
+                style={{ flex: 1 }}
+                disabled={Boolean(plan.settledOn)}
+                accessibilityRole="button"
+                onPress={() => setPicked({ key: pickKey, number: i.number })}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                   <Txt size={15} weight={700}>
                     Parcela {i.number}/{plan.installmentsCount}
@@ -538,7 +551,7 @@ export function PlanDetail({ id, layout, header, onDone }: { id: string; layout:
                 <Txt size={13} color={c.text3}>
                   {formatMonth(i.billingMonth.slice(0, 7))} · {formatDate(i.spentOn)}
                 </Txt>
-              </View>
+              </Pressable>
               <View style={{ alignItems: 'flex-end', gap: 4 }}>
                 <Txt size={16} weight={700} numeric>
                   {formatMoney(i.amountCents)}
@@ -569,10 +582,10 @@ export function PlanDetail({ id, layout, header, onDone }: { id: string; layout:
         <Card padded={false}>
           <View style={[styles.row, { minHeight: 52 }]}>
             <Txt size={15} color={c.text2} style={{ flex: 1 }}>
-              Parcela atual
+              Quitar na parcela
             </Txt>
             <Txt size={16} weight={700}>
-              {current.number}/{plan.installmentsCount}
+              {target.number}/{plan.installmentsCount}
             </Txt>
           </View>
           <View style={[styles.row, { minHeight: 52, borderTopWidth: 1, borderTopColor: c.line }]}>
@@ -594,7 +607,7 @@ export function PlanDetail({ id, layout, header, onDone }: { id: string; layout:
   );
 
   const action = canSettle ? (
-    <Button title={`Quitar na parcela ${current.number}`} onPress={settle} loading={busy} full />
+    <Button title={`Quitar na parcela ${target.number}`} onPress={settle} loading={busy} full />
   ) : plan.settledOn && hasSettledRows ? (
     <Button title="Desquitar parcelamento" variant="outline" onPress={unsettle} loading={busy} full />
   ) : null;

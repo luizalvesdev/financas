@@ -752,14 +752,17 @@ export async function updateIncome(hid: string, id: string, input: IncomeUpdate)
   }
   await db.update(incomes).set(fields).where(eq(incomes.id, id));
 
-  // The toggle is the recurrence's state: on keeps (or restarts) it from this month, off ends it here.
+  // `recurring` is the recurrence's state: off ends it here, on restarts an ended one from this month.
+  // An edit stays in this month unless applyToFuture, since pay can differ from month to month.
   const templateId = current.recurringIncomeId;
-  if (!templateId || applyToFuture === undefined) return;
+  if (!templateId) return;
   const month = monthStart(monthOf(current.receivedOn));
-  if (!applyToFuture) {
+  if (recurring === false) {
     if (current.recurrenceContinues) await endIncomeRecurrence(templateId, month);
     return;
   }
+  const restart = recurring === true && !current.recurrenceContinues;
+  if (!restart && !(applyToFuture && current.recurrenceContinues)) return;
   await db.batch([
     db
       .update(recurringIncomes)
@@ -768,13 +771,18 @@ export async function updateIncome(hid: string, id: string, input: IncomeUpdate)
         amountCents: fields.amountCents,
         dayOfMonth: Number(fields.receivedOn.slice(8)),
         memberId: fields.memberId,
-        ...(!current.recurrenceContinues && { active: true, endsOn: null }),
+        ...(restart && { active: true, endsOn: null }),
       })
       .where(and(eq(recurringIncomes.id, templateId), isNull(recurringIncomes.deletedAt))),
     // Occurrences dropped when the recurrence ended are removed for good so they can be generated again.
-    db
-      .delete(incomes)
-      .where(and(eq(incomes.recurringIncomeId, templateId), gt(incomes.recurrenceMonth, month), sql`${incomes.deletedAt} is not null`)),
+    // While it continues, deleted ones are skipped months and must stay deleted.
+    ...(restart
+      ? [
+          db
+            .delete(incomes)
+            .where(and(eq(incomes.recurringIncomeId, templateId), gt(incomes.recurrenceMonth, month), sql`${incomes.deletedAt} is not null`)),
+        ]
+      : []),
     db
       .update(incomes)
       .set({ description: fields.description, amountCents: fields.amountCents, memberId: fields.memberId })

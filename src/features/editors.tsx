@@ -230,7 +230,7 @@ export function EditIncome({ id, ...props }: EditorProps & { id: string }) {
         amountCents: income.amountCents,
         receivedOn: income.receivedOn,
         memberId: income.memberId,
-        recurring: false,
+        recurring: income.recurrenceContinues,
       }}
       bottom={
         <View style={{ gap: 10 }}>

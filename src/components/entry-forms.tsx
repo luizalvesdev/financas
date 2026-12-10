@@ -364,7 +364,7 @@ export function IncomeForm({
   onCancel?: () => void;
 }) {
   const [v, setV] = useState(initial);
-  const [applyToFuture, setApplyToFuture] = useState(recurrenceContinues ?? false);
+  const [applyToFuture, setApplyToFuture] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [tried, setTried] = useState(false);
@@ -385,7 +385,7 @@ export function IncomeForm({
         receivedOn: v.receivedOn,
         memberId: v.memberId,
         ...(mode === 'create' && v.recurring && { recurring: true }),
-        ...(mode === 'edit' && isRecurring && { applyToFuture }),
+        ...(mode === 'edit' && isRecurring && { recurring: v.recurring, applyToFuture: v.recurring && applyToFuture }),
         ...(mode === 'edit' && canBeRecurring && v.recurring && { recurring: true }),
       });
     } catch (e) {
@@ -431,8 +431,16 @@ export function IncomeForm({
       )}
       {mode === 'edit' && isRecurring && (
         <SwitchRow
+          label="Entrada recorrente"
+          hint={v.recurring ? 'Repete todo mês' : 'Desligado: remove os próximos meses'}
+          value={v.recurring}
+          onChange={(r) => set('recurring', r)}
+        />
+      )}
+      {mode === 'edit' && isRecurring && recurrenceContinues && v.recurring && (
+        <SwitchRow
           label="Aplicar aos próximos meses"
-          hint={applyToFuture ? 'Repete todo mês; as edições valem para os próximos' : 'Desligado: remove os próximos meses'}
+          hint={applyToFuture ? 'Os próximos meses recebem estes dados' : 'Desligado: a mudança vale só para este mês'}
           value={applyToFuture}
           onChange={setApplyToFuture}
         />

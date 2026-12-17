@@ -6,6 +6,7 @@ App de finanças para uma casa (casal ou família), feito com Expo / React Nativ
 
 - **Lançamentos**: despesas e receitas por mês, com categoria, conta ou cartão, forma de pagamento (pix, débito, crédito, dinheiro) e quem gastou.
 - **Lançamento por IA**: o usuário escreve uma frase como "gastei 10 reais hoje num salgado" e o app monta o lançamento. Usa Claude Haiku pela API da Anthropic ou pelo Bedrock.
+- **Compras direto do celular**: uma automação do celular (MacroDroid no Android, Atalhos no iPhone) envia a notificação de compra do banco, a IA lê e lança o gasto no cartão certo. O que ficar em dúvida espera conferência em Lançamentos. A conexão é feita em Ajustes.
 - **Cartão de crédito por fatura**: cada cartão tem um dia de fechamento, e a compra entra na fatura do mês certo.
 - **Parcelamentos**: compras parceladas viram um plano, com as parcelas lançadas mês a mês e a opção de quitar antecipado.
 - **Recorrentes**: despesas e receitas fixas ficam em uma seção própria e são lançadas automaticamente.
@@ -59,4 +60,5 @@ scripts/      importação de planilha, manutenção de dados e teste de isolame
 - `npm run lint` e `npm run typecheck` verificam o código.
 - `npm run db:generate`, `db:migrate` e `db:studio` cuidam do banco com o Drizzle Kit.
 - `scripts/tenant-isolation.test.mjs` testa, contra um servidor rodando, que uma casa não enxerga os dados de outra.
+- `scripts/captures.test.mjs` testa, contra um servidor rodando e com a IA de verdade, o lançamento por notificação.
 - `scripts/import_planilha.py` importa uma planilha anual (uma aba por mês). Os membros e as contas ficam em `scripts/import_config.json`, que não vai para o git. O formato está em `scripts/import_config.example.json`.

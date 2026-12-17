@@ -28,6 +28,7 @@ export const expenseCreate = z
     firstAmountCents: cents.optional(),
     nextOn: isoDate.optional(),
     rawText: z.string().max(1000).nullable().optional(),
+    captureId: uuid.optional(),
   })
   .refine((v) => !(v.recurring && (v.installments ?? 1) > 1), 'Parcelado não pode ser recorrente')
   .refine((v) => (v.firstAmountCents === undefined) === (v.nextOn === undefined), 'Informe o valor e a data da primeira cobrança')
@@ -93,5 +94,7 @@ export const planUpdate = z.object({
   accountId: uuid.nullable(),
   memberId: uuid,
 });
+
+export const cardEndings = z.array(z.string().regex(/^\d{4}$/, 'Final do cartão com 4 números')).max(10);
 
 export const closingDay = z.number().int().min(1).max(31).nullable();

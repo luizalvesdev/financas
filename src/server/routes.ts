@@ -3,9 +3,11 @@ import { z } from 'zod';
 
 import { parseEntries } from './ai';
 import { createInvite, deleteAccount, login, logout, register, requireMember } from './auth';
+import * as capture from './capture';
 import * as finance from './finance';
 import { body, route } from './http';
 import {
+  cardEndings,
   cents,
   closingDay,
   expenseCreate,
@@ -51,7 +53,10 @@ const accountCreate = z.object({
   ownerMemberId: uuid.nullable(),
   closingDay: closingDay.default(null),
 });
-const accountUpdate = z.object({ closingDay });
+const accountUpdate = z
+  .object({ closingDay: closingDay.optional(), cardEndings: cardEndings.optional() })
+  .refine((v) => v.closingDay !== undefined || v.cardEndings !== undefined, 'Nada para alterar');
+const deviceCreate = z.object({ name: z.string().trim().min(1).max(60), accountId: uuid.nullable() });
 const recurringKind = z.enum(['expense', 'income', 'investment']);
 const recurringUpdate = z.object({ amountCents: cents.optional(), startsOn: month.optional(), active: z.boolean().optional() });
 
@@ -117,8 +122,52 @@ const routes: Route[] = [
       const me = await requireMember(request);
       const input = await body(request, expenseCreate);
       await finance.assertReferences(me.householdId, input);
-      return json(await finance.createExpense(input, me), 201);
+      const { captureId, ...expense } = input;
+      const created = captureId ? await capture.confirm(me, captureId, expense) : await finance.createExpense(expense, me);
+      return json(created, 201);
     },
+  },
+  {
+    // Called by the phone with a device key, not by a signed-in person.
+    method: 'POST',
+    pattern: /^captures$/,
+    handler: async (request) => json(await capture.receive(request)),
+  },
+  {
+    method: 'GET',
+    pattern: /^captures$/,
+    handler: async (request) => json(await capture.listRecent(await requireMember(request))),
+  },
+  {
+    method: 'GET',
+    pattern: /^captures\/pending$/,
+    handler: async (request) => json(await capture.listPending(await requireMember(request))),
+  },
+  {
+    method: 'DELETE',
+    pattern: new RegExp(`^captures/${ID}$`),
+    handler: async (request, [id]) => (await capture.dismiss(await requireMember(request), uuid.parse(id)), ok()),
+  },
+  {
+    method: 'GET',
+    pattern: /^devices$/,
+    handler: async (request) => json(await capture.listDevices(await requireMember(request))),
+  },
+  {
+    method: 'POST',
+    pattern: /^devices$/,
+    handler: async (request) => {
+      const me = await requireMember(request);
+      const { name, accountId } = await body(request, deviceCreate);
+      await finance.assertReferences(me.householdId, { accountId });
+      const device = await capture.createDevice(me, name, accountId);
+      return json({ ...device, url: `${new URL(request.url).origin}/api/captures` }, 201);
+    },
+  },
+  {
+    method: 'DELETE',
+    pattern: new RegExp(`^devices/${ID}$`),
+    handler: async (request, [id]) => (await capture.deleteDevice(await requireMember(request), uuid.parse(id)), ok()),
   },
   {
     method: 'POST',

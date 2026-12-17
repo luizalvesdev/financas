@@ -42,7 +42,7 @@ const nameOf = (list: { id: string; name: string }[], id: string | null) =>
   id ? (list.find((x) => x.id === id)?.name ?? '') : '';
 const methodLabel = (m: string | null) => PAYMENT_METHODS.find((x) => x.value === m)?.label ?? '';
 
-type DraftItem = { key: number; draft: Draft; error?: string };
+type DraftItem = { key: string; draft: Draft; error?: string };
 
 const missingOf = (draft: Draft): string[] =>
   draft.kind === 'income'
@@ -76,6 +76,7 @@ async function saveDraft(draft: Draft) {
         paid: false,
         installments: draft.installments ?? undefined,
         rawText: draft.rawText,
+        captureId: draft.captureId,
       },
     });
   }
@@ -90,7 +91,7 @@ function useQuickAdd() {
   const [busy, setBusy] = useState(false);
   const nextKey = useRef(0);
 
-  const drop = (keys: number[]) => setItems((list) => list.filter((i) => !keys.includes(i.key)));
+  const drop = (keys: string[]) => setItems((list) => list.filter((i) => !keys.includes(i.key)));
 
   return {
     text,
@@ -105,7 +106,7 @@ function useQuickAdd() {
       setItems([]);
       try {
         const drafts = await api<Draft[]>('/parse', { method: 'POST', body: { text } });
-        setItems(drafts.map((draft) => ({ key: nextKey.current++, draft })));
+        setItems(drafts.map((draft) => ({ key: String(nextKey.current++), draft })));
         setText('');
       } catch (e) {
         setError(e instanceof Error ? e.message : 'Erro');
@@ -113,20 +114,20 @@ function useQuickAdd() {
         setBusy(false);
       }
     },
-    discard(key: number) {
+    discard(key: string) {
       drop([key]);
     },
     discardAll() {
       setItems([]);
     },
-    edit(key: number) {
+    edit(key: string) {
       const item = items.find((i) => i.key === key);
       if (!item) return;
       drop([key]);
       if (item.draft.kind === 'income') actions.newIncome(item.draft);
       else actions.newExpense(item.draft);
     },
-    async confirm(key: number) {
+    async confirm(key: string) {
       const item = items.find((i) => i.key === key);
       if (!item || missingOf(item.draft).length || busy) return;
       setBusy(true);
@@ -145,7 +146,7 @@ function useQuickAdd() {
       if (busy || items.some((i) => missingOf(i.draft).length)) return;
       setBusy(true);
       setError(null);
-      const failed = new Map<number, string>();
+      const failed = new Map<string, string>();
       for (const item of items) {
         try {
           await saveDraft(item.draft);
@@ -161,6 +162,49 @@ function useQuickAdd() {
 }
 
 type QuickAdd = ReturnType<typeof useQuickAdd>;
+type DraftQueue = Pick<QuickAdd, 'items' | 'busy' | 'discard' | 'discardAll' | 'edit' | 'confirm' | 'confirmAll'>;
+
+// Purchases read from phone notifications that need a look before they count.
+function useCaptureQueue(): DraftQueue {
+  const { changed } = useAppData();
+  const actions = useEntryActions();
+  const { data } = useRemote<Draft[]>('/captures/pending');
+  const [busy, setBusy] = useState(false);
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const items = (data ?? []).map((draft) => ({ key: draft.captureId ?? '', draft, error: errors[draft.captureId ?? ''] }));
+
+  const run = async (targets: DraftItem[], action: (item: DraftItem) => Promise<unknown>) => {
+    if (busy) return;
+    setBusy(true);
+    const failed: Record<string, string> = {};
+    for (const item of targets) {
+      try {
+        await action(item);
+      } catch (e) {
+        failed[item.key] = e instanceof Error ? e.message : 'Erro ao salvar';
+      }
+    }
+    setErrors(failed);
+    changed();
+    setBusy(false);
+  };
+  const only = (key: string) => items.filter((i) => i.key === key);
+  const dismiss = (item: DraftItem) => api(`/captures/${item.key}`, { method: 'DELETE' });
+
+  return {
+    items,
+    busy,
+    discard: (key) => void run(only(key), dismiss),
+    discardAll: () => void run(items, dismiss),
+    edit: (key) => only(key).forEach((i) => actions.newExpense(i.draft)),
+    confirm: (key) =>
+      run(
+        only(key).filter((i) => !missingOf(i.draft).length),
+        (i) => saveDraft(i.draft),
+      ),
+    confirmAll: () => run(items, (i) => saveDraft(i.draft)),
+  };
+}
 
 function draftFields(draft: Draft, lookups: Lookups) {
   const date = `${formatDate(draft.date)}${draft.date === today() ? ' · hoje' : ''}`;
@@ -186,17 +230,19 @@ function draftFields(draft: Draft, lookups: Lookups) {
   ];
 }
 
-function DraftCard({ item, q, lookups, wide }: { item: DraftItem; q: QuickAdd; lookups: Lookups; wide?: boolean }) {
+function DraftCard({ item, q, lookups, wide }: { item: DraftItem; q: DraftQueue; lookups: Lookups; wide?: boolean }) {
   const c = useColors();
   const { draft } = item;
   const missing = missingOf(draft);
   const pending = missing.length > 0;
+  const attention = pending || Boolean(draft.duplicateOf);
+  const status = pending ? 'Incompleto' : attention ? 'Repetido?' : 'Tudo certo';
   const fields = draftFields(draft, lookups);
   const header = (
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-      <Ionicons name="sparkles-outline" size={15} color={c.primaryText} />
+      <Ionicons name={draft.captureId ? 'phone-portrait-outline' : 'sparkles-outline'} size={15} color={c.primaryText} />
       <Txt size={13} weight={700} color={c.primaryText}>
-        Confirme o lançamento
+        {draft.captureId ? 'Compra recebida' : 'Confirme o lançamento'}
       </Txt>
     </View>
   );
@@ -238,25 +284,31 @@ function DraftCard({ item, q, lookups, wide }: { item: DraftItem; q: QuickAdd; l
     </View>
   );
   return (
-    <Card tone={pending ? 'pending' : 'ok'}>
+    <Card tone={attention ? 'pending' : 'ok'}>
       {wide ? (
         <View style={styles.between}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.lg, flexShrink: 1 }}>
             {header}
             {title}
           </View>
-          <Tag tone={pending ? 'warn' : 'ok'}>{pending ? 'Incompleto' : 'Tudo certo'}</Tag>
+          <Tag tone={attention ? 'warn' : 'ok'}>{status}</Tag>
         </View>
       ) : (
         <>
           <View style={styles.between}>
             {header}
-            <Tag tone={pending ? 'warn' : 'ok'}>{pending ? 'Incompleto' : 'Tudo certo'}</Tag>
+            <Tag tone={attention ? 'warn' : 'ok'}>{status}</Tag>
           </View>
           {title}
         </>
       )}
       {grid}
+      {draft.captureId && (
+        <Txt size={13} color={c.text3}>
+          {draft.rawText}
+        </Txt>
+      )}
+      {draft.duplicateOf && <Note tone="warn">Parece ser “{draft.duplicateOf}”, que já está lançado com esse valor.</Note>}
       {pending && <Note tone="warn">Falta: {missing.join(', ')}. Toque em Editar</Note>}
       <ErrorNote>{item.error}</ErrorNote>
       {buttons}
@@ -264,10 +316,11 @@ function DraftCard({ item, q, lookups, wide }: { item: DraftItem; q: QuickAdd; l
   );
 }
 
-function DraftList({ q, lookups, wide }: { q: QuickAdd; lookups: Lookups; wide?: boolean }) {
+function DraftList({ q, lookups, wide }: { q: DraftQueue; lookups: Lookups; wide?: boolean }) {
   if (!q.items.length) return null;
   const many = q.items.length > 1;
-  const pending = q.items.some((i) => missingOf(i.draft).length > 0);
+  // A possible repeat has to be confirmed on its own.
+  const pending = q.items.some((i) => missingOf(i.draft).length > 0 || i.draft.duplicateOf);
   return (
     <View style={{ gap: space.md }}>
       {q.items.map((item) => (
@@ -524,6 +577,9 @@ function ExpenseMarks({ expense: e }: { expense: Expense }) {
       {e.settledPlan ? <Tag tone="ok">parcelamento quitado</Tag> : null}
       {e.purchasedOn && e.purchasedOn.slice(0, 7) !== e.billingMonth.slice(0, 7) ? <Tag>{`compra ${formatShortDate(e.purchasedOn)}`}</Tag> : null}
       {e.recurringExpenseId ? <Ionicons name="repeat" size={14} color={c.text3} /> : null}
+      {e.source === 'notificacao' ? (
+        <Ionicons name="phone-portrait-outline" size={13} color={c.text3} accessibilityLabel="Lançado pela notificação do celular" />
+      ) : null}
     </>
   );
 }
@@ -648,6 +704,7 @@ export function MobileEntries() {
   const { lookups, lookupsError, month, shiftMonth } = useAppData();
   const { data, error } = useRemote<MonthEntries>(`/entries?month=${month}`);
   const q = useQuickAdd();
+  const received = useCaptureQueue();
   const actions = useEntryActions();
   const paid = usePaidActions();
   const selection = useSelection();
@@ -728,6 +785,7 @@ export function MobileEntries() {
         <MonthSwitcher month={month} onShift={shiftMonth} />
         <QuickAddInput q={q} />
         <DraftList q={q} lookups={lookups} />
+        <DraftList q={received} lookups={lookups} />
 
         {!data ? (
           <View style={{ gap: space.md }}>
@@ -957,6 +1015,7 @@ export function DesktopEntries() {
   const actions = useEntryActions();
   const { data, error } = useRemote<MonthEntries>(`/entries?month=${month}`);
   const q = useQuickAdd();
+  const received = useCaptureQueue();
   const paid = usePaidActions();
   const selection = useSelection();
   const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS);
@@ -1057,6 +1116,7 @@ export function DesktopEntries() {
     <DesktopPage title="Lançamentos" footer={footer}>
       <QuickAddInput q={q} wide />
       {lookups && <DraftList q={q} lookups={lookups} wide />}
+      {lookups && <DraftList q={received} lookups={lookups} wide />}
 
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.md }}>
         {loading ? (

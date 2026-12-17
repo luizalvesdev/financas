@@ -12,6 +12,7 @@ import { radius, space, useColors, useIsDesktop } from '@/lib/theme';
 import { monthOf, today } from '@/shared/dates';
 import type { Account, Category, Lookups } from '@/shared/types';
 
+import { AutoEntryCard } from './auto-entry';
 import { type Column, Row, Table } from './desktop/controls';
 import { DesktopPage } from './desktop/shell';
 
@@ -36,8 +37,8 @@ function useSettingsActions() {
     createCategory: (name: string, goalCents: number | null) => run(() => api('/categories', { method: 'POST', body: { name, goalCents } })),
     createAccount: (name: string, ownerMemberId: string | null, closingDay: number | null) =>
       run(() => api('/accounts', { method: 'POST', body: { name, ownerMemberId, closingDay } })),
-    updateAccount: (id: string, closingDay: number | null) =>
-      run(() => api(`/accounts/${id}`, { method: 'PATCH', body: { closingDay } })),
+    updateAccount: (id: string, changes: { closingDay?: number | null; cardEndings?: string[] }) =>
+      run(() => api(`/accounts/${id}`, { method: 'PATCH', body: changes })),
   };
 }
 
@@ -179,6 +180,8 @@ function parseClosingDay(text: string): number | null | undefined {
 
 const CLOSING_HINT = 'Compras no crédito a partir desse dia entram na fatura do mês seguinte. Vazio = sem fechamento.';
 
+const ENDINGS_HINT = 'Últimos 4 números, para as compras recebidas do celular caírem no cartão certo. Inclua os cartões virtuais.';
+
 function ClosingDayEditor({ account, actions, inline }: { account: Account; actions: Actions; inline?: boolean }) {
   const [text, setText] = useState(account.closingDay?.toString() ?? '');
   const [saving, setSaving] = useState(false);
@@ -205,7 +208,47 @@ function ClosingDayEditor({ account, actions, inline }: { account: Account; acti
           loading={saving}
           onPress={async () => {
             setSaving(true);
-            await actions.updateAccount(account.id, parsed ?? null);
+            await actions.updateAccount(account.id, { closingDay: parsed ?? null });
+            setSaving(false);
+          }}
+        />
+      )}
+    </View>
+  );
+}
+
+// undefined means the text has something that is not a 4-digit ending.
+function parseEndings(text: string): string[] | undefined {
+  const parts = text.split(/[\s,;]+/).filter(Boolean);
+  return parts.length <= 10 && parts.every((p) => /^\d{4}$/.test(p)) ? [...new Set(parts)] : undefined;
+}
+
+function CardEndingsEditor({ account, actions, inline }: { account: Account; actions: Actions; inline?: boolean }) {
+  const saved = account.cardEndings.join(', ');
+  const [text, setText] = useState(saved);
+  const [saving, setSaving] = useState(false);
+  const parsed = parseEndings(text);
+  const dirty = parsed !== undefined && parsed.join(', ') !== saved;
+  return (
+    <View style={inline ? { width: '100%', gap: space.xs } : { flexDirection: 'row', alignItems: 'flex-end', gap: space.sm }}>
+      <View style={!inline && { flex: 1 }}>
+        <Field
+          label={inline ? undefined : 'Final do cartão'}
+          value={text}
+          onChangeText={setText}
+          placeholder={inline ? '—' : 'Ex.: 1234, 5678'}
+          accessibilityLabel={`Final do cartão de ${account.name}`}
+          warn={parsed === undefined ? '4 números cada, com vírgula' : undefined}
+        />
+      </View>
+      {dirty && (
+        <Button
+          title="Salvar"
+          size="sm"
+          loading={saving}
+          onPress={async () => {
+            setSaving(true);
+            await actions.updateAccount(account.id, { cardEndings: parsed });
             setSaving(false);
           }}
         />
@@ -235,6 +278,10 @@ function MobileAccountRow({ account, lookups, first, actions }: { account: Accou
           <ClosingDayEditor account={account} actions={actions} />
           <Txt size={13} color={c.text3}>
             {CLOSING_HINT}
+          </Txt>
+          <CardEndingsEditor account={account} actions={actions} />
+          <Txt size={13} color={c.text3}>
+            {ENDINGS_HINT}
           </Txt>
         </View>
       )}
@@ -387,11 +434,13 @@ function MobileSettings({ lookups, actions }: { lookups: Lookups; actions: Actio
       <SectionTitle>Cartões e contas</SectionTitle>
       <View style={[styles.group, { backgroundColor: c.surface, borderColor: c.line }]}>
         {lookups.accounts.map((a, i) => (
-          <MobileAccountRow key={`${a.id}-${a.closingDay}`} account={a} lookups={lookups} first={i === 0} actions={actions} />
+          <MobileAccountRow key={`${a.id}-${a.closingDay}-${a.cardEndings}`} account={a} lookups={lookups} first={i === 0} actions={actions} />
         ))}
       </View>
       <NewAccount lookups={lookups} actions={actions} />
       <ErrorNote>{actions.error}</ErrorNote>
+      <SectionTitle>Compras automáticas</SectionTitle>
+      <AutoEntryCard lookups={lookups} />
       <SectionTitle>Casa</SectionTitle>
       <InviteCard />
       <DeleteAccountCard />
@@ -406,9 +455,10 @@ const CATEGORY_COLUMNS: Column[] = [
 ];
 
 const ACCOUNT_COLUMNS: Column[] = [
-  { key: 'name', label: 'Nome', flex: 2 },
+  { key: 'name', label: 'Nome', flex: 1.6 },
   { key: 'owner', label: 'Dono', flex: 0.7 },
   { key: 'closing', label: 'Fecha dia', flex: 1.3 },
+  { key: 'endings', label: 'Final', flex: 1.5 },
 ];
 
 function DesktopCategoryRow({ category, actions }: { category: Category; actions: Actions }) {
@@ -488,7 +538,7 @@ function DesktopSettings({ lookups, actions }: { lookups: Lookups; actions: Acti
           <Table columns={ACCOUNT_COLUMNS}>
             {lookups.accounts.map((a) => (
               <Row
-                key={`${a.id}-${a.closingDay}`}
+                key={`${a.id}-${a.closingDay}-${a.cardEndings}`}
                 columns={ACCOUNT_COLUMNS}
                 cells={{
                   name: (
@@ -501,6 +551,7 @@ function DesktopSettings({ lookups, actions }: { lookups: Lookups; actions: Acti
                   ),
                   owner: <Tag>{lookups.members.find((m) => m.id === a.ownerMemberId)?.name ?? '—'}</Tag>,
                   closing: <ClosingDayEditor account={a} actions={actions} inline />,
+                  endings: <CardEndingsEditor account={a} actions={actions} inline />,
                 }}
               />
             ))}
@@ -508,10 +559,16 @@ function DesktopSettings({ lookups, actions }: { lookups: Lookups; actions: Acti
           <Txt size={13} color={c.text2}>
             {CLOSING_HINT}
           </Txt>
+          <Txt size={13} color={c.text2}>
+            Final do cartão: {ENDINGS_HINT.charAt(0).toLowerCase() + ENDINGS_HINT.slice(1)}
+          </Txt>
           <NewAccount lookups={lookups} actions={actions} />
         </View>
       </View>
       <View style={{ flexDirection: 'row', gap: space.lg, alignItems: 'flex-start' }}>
+        <View style={{ flex: 1 }}>
+          <AutoEntryCard lookups={lookups} />
+        </View>
         <View style={{ flex: 1 }}>
           <InviteCard />
         </View>

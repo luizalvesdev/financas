@@ -22,6 +22,8 @@ export type Account = {
   ownerMemberId: string | null;
   // Day the credit card invoice closes; null when the card has no closing day set.
   closingDay: number | null;
+  // Last four digits of each card, to match purchase notifications.
+  cardEndings: string[];
   archived: boolean;
 };
 
@@ -141,6 +143,8 @@ export type ExpenseInput = {
   firstAmountCents?: number;
   nextOn?: string;
   rawText?: string | null;
+  // The purchase notification this expense confirms.
+  captureId?: string;
 };
 
 export type IncomeInput = {
@@ -162,7 +166,19 @@ export type Draft = {
   memberId: string | null;
   installments: number | null;
   rawText: string;
+  // Set when the draft came from a purchase notification waiting for review.
+  captureId?: string;
+  // An existing expense that looks like this same purchase.
+  duplicateOf?: string | null;
 };
+
+export type CaptureStatus = 'lancado' | 'revisar' | 'ignorado' | 'descartado';
+
+export type Capture = { id: string; text: string; status: CaptureStatus; createdAt: string };
+
+export type DeviceKey = { id: string; name: string; accountId: string | null; lastUsedAt: string | null };
+
+export type NewDeviceKey = { id: string; token: string; url: string };
 
 export type Breakdown = { id: string | null; label: string; cents: number; goalCents?: number | null };
 

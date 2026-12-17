@@ -6,16 +6,15 @@ import { Animated, Easing, Pressable, ScrollView, StyleSheet, View } from 'react
 import { Logo } from '@/components/logo';
 import { Avatar, Button, IconButton, type IconName, MonthSwitcher, Txt } from '@/components/ui';
 import { useAuth } from '@/lib/auth';
-import { useAppData } from '@/lib/data';
+import { type DraftEdit, useAppData } from '@/lib/data';
 import { space, useColors } from '@/lib/theme';
-import type { Draft } from '@/shared/types';
 
 import { EditExpense, EditIncome, EditInvestment, NewExpense, NewIncome, NewInvestment, PlanDetail } from '../editors';
 
 export type DrawerSpec =
-  | { kind: 'new-expense'; draft?: Draft | null; installments?: boolean }
+  | { kind: 'new-expense'; edit?: DraftEdit; installments?: boolean }
   | { kind: 'expense'; id: string }
-  | { kind: 'new-income'; draft?: Draft | null }
+  | { kind: 'new-income'; edit?: DraftEdit }
   | { kind: 'income'; id: string }
   | { kind: 'new-investment' }
   | { kind: 'investment'; id: string }
@@ -123,11 +122,11 @@ function Sidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => 
 function drawerTitle(spec: DrawerSpec): string {
   switch (spec.kind) {
     case 'new-expense':
-      return spec.installments ? 'Novo parcelamento' : 'Novo gasto';
+      return spec.edit ? 'Editar antes de lançar' : spec.installments ? 'Novo parcelamento' : 'Novo gasto';
     case 'expense':
       return 'Editar gasto';
     case 'new-income':
-      return 'Nova entrada';
+      return spec.edit ? 'Editar antes de lançar' : 'Nova entrada';
     case 'income':
       return 'Editar entrada';
     case 'new-investment':
@@ -142,7 +141,7 @@ function drawerTitle(spec: DrawerSpec): string {
 function DrawerBody({ spec, close, open }: { spec: DrawerSpec; close: () => void; open: (s: DrawerSpec) => void }) {
   switch (spec.kind) {
     case 'new-expense':
-      return <NewExpense draft={spec.draft ?? null} startInstallments={spec.installments} layout="drawer" onDone={close} onCancel={close} />;
+      return <NewExpense edit={spec.edit} startInstallments={spec.installments} layout="drawer" onDone={close} onCancel={close} />;
     case 'expense':
       return (
         <EditExpense
@@ -154,7 +153,7 @@ function DrawerBody({ spec, close, open }: { spec: DrawerSpec; close: () => void
         />
       );
     case 'new-income':
-      return <NewIncome draft={spec.draft ?? null} layout="drawer" onDone={close} onCancel={close} />;
+      return <NewIncome edit={spec.edit} layout="drawer" onDone={close} onCancel={close} />;
     case 'income':
       return <EditIncome id={spec.id} layout="drawer" onDone={close} onCancel={close} />;
     case 'new-investment':

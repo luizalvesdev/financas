@@ -9,13 +9,13 @@ import { useColors } from '@/lib/theme';
 
 export default function NewIncomeScreen() {
   const c = useColors();
-  const [draft] = useState(() => draftStore.take());
+  const [edit] = useState(draftStore.get);
   return (
     <SafeAreaView edges={['top']} style={{ flex: 1, backgroundColor: c.bg }}>
       <NewIncome
-        draft={draft}
+        edit={edit}
         layout="screen"
-        header={<ScreenHeader title="Nova entrada" onBack={() => router.back()} />}
+        header={<ScreenHeader title={edit ? 'Editar antes de lançar' : 'Nova entrada'} onBack={() => router.back()} />}
         onDone={() => router.back()}
       />
     </SafeAreaView>

@@ -127,6 +127,13 @@
       "when": 1797540018470,
       "tag": "0017_moved_read_at",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1797540639950,
+      "tag": "0018_contribution_goals",
+      "breakpoints": true
     }
   ]
 }

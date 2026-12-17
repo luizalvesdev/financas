@@ -442,6 +442,7 @@ function byDay<T>(items: T[], dateOf: (item: T) => string): Day<T>[] {
 function useFilteredEntries(data: MonthEntries | null, f: Filters) {
   return useMemo(() => {
     const search = f.search.trim().toLowerCase();
+    const all = !Object.values(f).some(Boolean);
     const expenseOnly = Boolean(f.category || f.account || f.method || f.unpaid);
     const expenses = (data?.expenses ?? []).filter(
       (e) =>
@@ -455,7 +456,7 @@ function useFilteredEntries(data: MonthEntries | null, f: Filters) {
     const incomes = (data?.incomes ?? []).filter(
       (i) => !expenseOnly && (!f.member || i.memberId === f.member) && (!search || i.description.toLowerCase().includes(search)),
     );
-    const investments = (data?.investments ?? []).filter(
+    const investments = (data?.contributions.items ?? []).filter(
       (i) => !expenseOnly && (!f.member || i.memberId === f.member) && (!search || i.description.toLowerCase().includes(search)),
     );
     const newestFirst = (list: Expense[]) => [...list].sort((a, b) => b.spentOn.localeCompare(a.spentOn));
@@ -475,6 +476,8 @@ function useFilteredEntries(data: MonthEntries | null, f: Filters) {
       expenseDays: byDay(loose, (e) => e.spentOn),
       incomeDays: byDay(incomes, (i) => i.receivedOn),
       investmentCents: investments.reduce((s, i) => s + i.amountCents, 0),
+      // What leaves the balance: until the month is over, at least the goal. A filtered list has no goal.
+      investOutCents: all ? (data?.contributions.plannedCents ?? 0) : investments.reduce((s, i) => s + i.amountCents, 0),
       expenseCents: expenses.reduce((s, e) => s + e.amountCents, 0),
       incomeCents: incomes.reduce((s, i) => s + i.amountCents, 0),
       paidCents: expenses.filter((e) => e.paid).reduce((s, e) => s + e.amountCents, 0),
@@ -629,7 +632,7 @@ function MonthStats({
   totals,
   data,
 }: {
-  totals: { incomeCents: number; expenseCents: number; paidCents: number; investmentCents: number };
+  totals: { incomeCents: number; expenseCents: number; paidCents: number; investmentCents: number; investOutCents: number };
   data: MonthEntries | null;
 }) {
   const c = useColors();
@@ -638,7 +641,8 @@ function MonthStats({
   const [resetting, setResetting] = useState(false);
   const [resetError, setResetError] = useState<string | null>(null);
   // Money put into investments leaves the balance, like an expense.
-  const forecast = totals.incomeCents - totals.expenseCents - totals.investmentCents;
+  const forecast = totals.incomeCents - totals.expenseCents - totals.investOutCents;
+  const { goal = null, portfolioCents = null } = data?.contributions ?? {};
   const toggleReset = async () => {
     const undo = Boolean(data?.balanceReset);
     const monthName = formatMonth(month).toLowerCase();
@@ -671,11 +675,16 @@ function MonthStats({
         footer={
           data && (
             <View style={{ marginTop: 4 }}>
+              {goal && (
+                <Txt size={12} color={c.text2} numberOfLines={1}>
+                  {`Meta: ${formatMoney(goal.fixedCents + goal.variableCents)}`}
+                </Txt>
+              )}
               <Txt size={12} color={c.text2} numberOfLines={1}>
-                Total até {formatMonth(month).toLowerCase()}
+                {portfolioCents === null ? `Total até ${formatMonth(month).toLowerCase()}` : 'Carteira hoje'}
               </Txt>
               <Txt size={15} weight={700} numeric numberOfLines={1}>
-                {formatMoney(data.investedTotalCents)}
+                {formatMoney(portfolioCents ?? data.investedTotalCents)}
               </Txt>
             </View>
           )
@@ -1058,8 +1067,8 @@ export function DesktopEntries() {
       </Txt>
       <Txt size={14} weight={600}>
         Saldo{' '}
-        <Txt size={14} weight={700} color={view.incomeCents - view.expenseCents - view.investmentCents < 0 ? c.err : c.ok}>
-          {formatMoney(view.incomeCents - view.expenseCents - view.investmentCents)}
+        <Txt size={14} weight={700} color={view.incomeCents - view.expenseCents - view.investOutCents < 0 ? c.err : c.ok}>
+          {formatMoney(view.incomeCents - view.expenseCents - view.investOutCents)}
         </Txt>
       </Txt>
     </>

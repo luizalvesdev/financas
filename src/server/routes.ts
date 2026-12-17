@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { parseEntries } from './ai';
 import { createInvite, deleteAccount, login, logout, register, requireMember } from './auth';
 import * as bank from './bank';
+import { setGoal } from './contributions';
 import * as finance from './finance';
 import { body, route } from './http';
 import {
@@ -76,6 +77,7 @@ const bankUpdate = z
   .object({ inPortfolio: z.boolean(), holdsReserve: z.boolean() })
   .partial()
   .refine((changes) => Object.values(changes).some((v) => v !== undefined));
+const contributionGoal = z.object({ fixedCents: goalCents.unwrap(), variableCents: goalCents.unwrap() });
 const bankSync = z.object({ force: z.boolean().default(false) });
 const recurringKind = z.enum(['expense', 'income', 'investment']);
 const recurringUpdate = z.object({ amountCents: cents.optional(), startsOn: month.optional(), active: z.boolean().optional() });
@@ -278,6 +280,14 @@ const routes: Route[] = [
     method: 'GET',
     pattern: /^portfolio$/,
     handler: async (request) => json(await bank.portfolio(await requireMember(request))),
+  },
+  {
+    method: 'POST',
+    pattern: /^contribution-goal$/,
+    handler: async (request) => {
+      await setGoal(await hidOf(request), await body(request, contributionGoal));
+      return ok();
+    },
   },
   {
     method: 'GET',

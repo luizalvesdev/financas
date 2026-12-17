@@ -94,8 +94,33 @@ export type InvestmentsMonth = {
   monthCents: number;
   // Everything invested up to the end of the month, counting recurring months not opened yet.
   totalCents: number;
-  // Money that went in and out of the investments that month, as the banks report it.
-  movements: (Omit<BankMovement, 'investmentId'> & { id: string; memberId: string })[];
+  contributions: Contributions;
+};
+
+// fixed: fixed income. variable: everything else.
+export type ContributionGoal = { fixedCents: number; variableCents: number };
+
+export type Contribution = {
+  id: string;
+  // Null when typed by hand, since it does not say what was bought.
+  group: 'fixo' | 'variavel' | null;
+  description: string;
+  // Negative when it was sold or redeemed.
+  amountCents: number;
+  date: string;
+  memberId: string | null;
+  // The bank it was read from, or null when typed by hand.
+  bank: string | null;
+};
+
+export type Contributions = {
+  items: Contribution[];
+  doneCents: number;
+  // What leaves the month's balance: the goal until the month is over, or more if more was invested.
+  plannedCents: number;
+  goal: ContributionGoal | null;
+  // What the portfolio is worth today, or null when no bank is in it.
+  portfolioCents: number | null;
 };
 
 export type MonthEntries = {
@@ -108,6 +133,7 @@ export type MonthEntries = {
   balanceReset: boolean;
   // Everything invested up to the end of the month, counting recurring months not opened yet.
   investedTotalCents: number;
+  contributions: Contributions;
 };
 
 export type InstallmentPlan = {

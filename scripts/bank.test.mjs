@@ -449,21 +449,50 @@ describe('purchases from the bank', () => {
         [fund.id]: [move('BUY', 20), move('BUY', 20), move('INTEREST', 1.5), move('BUY', 99, { date: '2020-01-10T03:00:00.000Z' })],
         [sold.id]: [move('BUY', 300, { netAmount: 301 }), move('SELL', 310)],
       };
-      const seen = async (token = A.token) =>
-        (await api('GET', `investments?month=${MONTH}`, { token })).data.movements.map((m) => `${m.name} ${m.type} ${m.amountCents} ${m.movedOn === TODAY}`).sort();
-      const all = ['CDB vendido BUY 30100 true', 'CDB vendido SELL 31000 true', 'MXRF11 BUY 2000 true', 'MXRF11 BUY 2000 true', 'MXRF11 INTEREST 150 true'];
+      const savings = cdb(1000, { name: 'Caixinha' });
+      fake.investments.push(savings);
+      fake.movements[savings.id] = [move('BUY', 1000, { quantity: 100000 })];
+      const contributions = async (token = A.token) => (await api('GET', `investments?month=${MONTH}`, { token })).data.contributions;
+      const seen = async (token) => (await contributions(token)).items.map((i) => `${i.description} ${i.group} ${i.amountCents} ${i.bank} ${i.date === TODAY}`).sort();
       await sync();
-      assert.deepEqual(await seen(), all);
+      assert.deepEqual(await seen(), [], 'with no goal, only what is typed counts');
+      const goal = (body, token = A.token) => api('POST', 'contribution-goal', { token, body });
+      assert.equal((await goal({ fixedCents: -1, variableCents: 0 })).status, 400);
+      assert.equal((await goal({ fixedCents: 100, variableCents: 100 })).status, 204);
+      assert.equal((await goal({ fixedCents: 400000, variableCents: 100000 })).status, 204);
+      const bought = ['CDB vendido fixo -31000 Nubank true', 'CDB vendido fixo 30100 Nubank true', 'MXRF11 variavel 4000 Nubank true'];
+      const all = [...bought, 'Caixinha fixo 100000 Nubank true'].sort();
+      assert.deepEqual(await seen(), all, 'income is not a contribution, and an order filled in parts is one');
       await sync();
       assert.deepEqual(await seen(), all, 'a second read repeats nothing');
+
+      // The goal leaves the balance while the month is open, or more if more was invested.
+      const month = (await api('GET', `entries?month=${MONTH}`, { token: A.token })).data;
+      const sum = (list) => list.reduce((total, x) => total + x.amountCents, 0);
+      const before = sum(month.incomes) - sum(month.expenses);
+      const [year, number] = MONTH.split('-').map(Number);
+      const nextMonth = new Date(Date.UTC(year, number, 1)).toISOString().slice(0, 7);
+      const balances = async () => {
+        const { data } = await api('GET', `dashboard?month=${MONTH}`, { token: A.token });
+        const after = (await api('GET', `entries?month=${nextMonth}`, { token: A.token })).data;
+        assert.equal(after.carryOverCents, data.balanceCents + month.carryOverCents);
+        return [data.investmentsCents, data.balanceCents];
+      };
+      assert.deepEqual(await balances(), [103100, before - 500000]);
+      await goal({ fixedCents: 50000, variableCents: 1000 });
+      assert.deepEqual(await balances(), [103100, before - 103100]);
+      const { doneCents, plannedCents, portfolioCents } = month.contributions;
+      assert.deepEqual([doneCents, plannedCents, portfolioCents], [103100, 500000, 104000]);
+
       fake.investments = [{ ...fund, id: randomUUID() }];
       fake.movements = { [fake.investments[0].id]: fake.movements[fund.id] };
       await sync();
       assert.deepEqual(await seen(), all, 'a sold investment leaves the list, and one can come back under another id');
       assert.deepEqual(await seen(B.token), []);
+      assert.equal((await contributions(B.token)).goal, null);
       const [{ id }] = (await api('GET', 'bank', { token: A.token })).data;
       await api('PATCH', `bank/${id}`, { token: A.token, body: { inPortfolio: false } });
-      assert.deepEqual(await seen(), all.slice(2), 'outside the portfolio, fixed income is only savings');
+      assert.deepEqual(await seen(), bought, 'outside the portfolio, money put aside does not count');
       await api('PATCH', `bank/${id}`, { token: A.token, body: { inPortfolio: true } });
       fake.movements = {};
       fake.investments = [cdb(500)];

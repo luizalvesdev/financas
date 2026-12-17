@@ -1,0 +1,1 @@
+ALTER TABLE "bank_connections" ADD COLUMN "in_portfolio" boolean DEFAULT true NOT NULL;

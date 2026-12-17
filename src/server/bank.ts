@@ -10,7 +10,7 @@ import type { Me } from './auth';
 import { getDb } from './db';
 import { createExpense, ensureRecurring, lookups as loadLookups } from './finance';
 import { notFound } from './http';
-import { type BankHolding, BankProblem, type BankPurchase, checkAccess, type PluggyAccess, readBank } from './pluggy';
+import { type BankHolding, BankProblem, type BankPurchase, checkAccess, readBank } from './pluggy';
 import { decrypt, encrypt } from './secret';
 
 // Pluggy reads the bank once a day, so there is no gain in asking more often than this.
@@ -30,18 +30,32 @@ const secretContext = (memberId: string, itemId: string) => `${memberId}:${itemI
 const captureKey = (memberId: string, purchase: BankPurchase) => `${memberId}:${purchase.key}`;
 const sameText = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
-export async function connect(me: Me, input: PluggyAccess & { name: string; accountId: string | null; startsOn: string }): Promise<{ id: string }> {
-  const { clientSecret, itemId, startsOn, ...fields } = input;
+type NewConnection = { name: string; accountId: string | null; itemId: string; startsOn: string };
+
+async function savedAccess(me: Me, id: string): Promise<{ clientId: string; clientSecret: string }> {
+  const [row] = await getDb()
+    .select()
+    .from(bankConnections)
+    .where(and(eq(bankConnections.id, id), eq(bankConnections.memberId, me.id)));
+  if (!row) notFound();
+  return { clientId: row.clientId, clientSecret: await decrypt(row.clientSecret, secretContext(me.id, row.itemId)) };
+}
+
+export async function connect(
+  me: Me,
+  { name, accountId, itemId, startsOn, ...access }: NewConnection & ({ clientId: string; clientSecret: string } | { sameAccessAs: string }),
+): Promise<{ id: string }> {
+  const { clientId, clientSecret } = 'sameAccessAs' in access ? await savedAccess(me, access.sameAccessAs) : access;
   const encrypted = await encrypt(clientSecret, secretContext(me.id, itemId));
   try {
-    await checkAccess(input);
+    await checkAccess({ clientId, clientSecret, itemId });
   } catch (error) {
     if (error instanceof BankProblem) throw new StatusError(422, error.message);
     console.error('Pluggy check failed', error);
     throw new StatusError(502, 'O Pluggy não respondeu, tente de novo');
   }
   // The same bank again only renews its access: the start day stays.
-  const renewed = { ...fields, clientSecret: encrypted, error: null, attemptedAt: null };
+  const renewed = { name, accountId, clientId, clientSecret: encrypted, error: null, attemptedAt: null };
   const [row] = await getDb()
     .insert(bankConnections)
     .values({ ...renewed, householdId: me.householdId, memberId: me.id, itemId, startsOn })
@@ -56,6 +70,7 @@ export async function listConnections(me: Me): Promise<BankConnection[]> {
       id: bankConnections.id,
       name: bankConnections.name,
       accountId: bankConnections.accountId,
+      inPortfolio: bankConnections.inPortfolio,
       bankReadAt: bankConnections.bankReadAt,
       syncedAt: bankConnections.syncedAt,
       error: bankConnections.error,
@@ -64,6 +79,15 @@ export async function listConnections(me: Me): Promise<BankConnection[]> {
     .where(eq(bankConnections.memberId, me.id))
     .orderBy(bankConnections.createdAt);
   return rows.map((r) => ({ ...r, bankReadAt: r.bankReadAt?.toISOString() ?? null, syncedAt: r.syncedAt?.toISOString() ?? null }));
+}
+
+export async function updateConnection(me: Me, id: string, changes: { inPortfolio: boolean }): Promise<void> {
+  const rows = await getDb()
+    .update(bankConnections)
+    .set(changes)
+    .where(and(eq(bankConnections.id, id), eq(bankConnections.memberId, me.id)))
+    .returning({ id: bankConnections.id });
+  if (!rows.length) notFound();
 }
 
 export async function disconnect(me: Me, id: string): Promise<void> {
@@ -393,12 +417,16 @@ export async function listRecent(me: Me): Promise<Capture[]> {
 export async function portfolio(me: Me): Promise<Portfolio> {
   const db = getDb();
   const [connections, rows] = await db.batch([
-    db.select({ id: bankConnections.id }).from(bankConnections).where(eq(bankConnections.householdId, me.householdId)).limit(1),
+    db
+      .select({ id: bankConnections.id })
+      .from(bankConnections)
+      .where(and(eq(bankConnections.householdId, me.householdId), eq(bankConnections.inPortfolio, true)))
+      .limit(1),
     db
       .select({ holding: holdings, bank: bankConnections.name, memberId: bankConnections.memberId })
       .from(holdings)
       .innerJoin(bankConnections, eq(bankConnections.id, holdings.connectionId))
-      .where(eq(holdings.householdId, me.householdId)),
+      .where(and(eq(holdings.householdId, me.householdId), eq(bankConnections.inPortfolio, true))),
   ]);
   const groups = new Map<string, Holding>();
   const add = (a: number | null, b: number | null) => (a === null || b === null ? null : a + b);

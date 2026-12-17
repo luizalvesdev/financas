@@ -315,6 +315,30 @@ export const holdings = pgTable(
   (t) => [index('holdings_household_idx').on(t.householdId), index('holdings_connection_idx').on(t.connectionId)],
 );
 
+// Money put in or taken out of an investment, as the bank reports it. Kept after the investment is gone.
+export const movements = pgTable(
+  'movements',
+  {
+    id: id(),
+    householdId: householdId(),
+    connectionId: uuid('connection_id')
+      .notNull()
+      .references(() => bankConnections.id, { onDelete: 'cascade' }),
+    // Pluggy's, which can change if it reads the same investment as a new one.
+    investmentId: uuid('investment_id').notNull(),
+    // What the movement is, to not store the same one twice under another id.
+    key: text('key').notNull(),
+    type: text('type').notNull(),
+    kind: text('kind').$type<HoldingKind>().notNull(),
+    name: text('name').notNull(),
+    code: text('code'),
+    amountCents: integer('amount_cents'),
+    quantity: doublePrecision('quantity'),
+    movedOn: day('moved_on').notNull(),
+  },
+  (t) => [unique('movements_connection_key').on(t.connectionId, t.key), index('movements_household_idx').on(t.householdId, t.movedOn)],
+);
+
 // A purchase received from the bank and what became of it.
 export const captures = pgTable(
   'captures',

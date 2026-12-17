@@ -4,6 +4,7 @@ import { StatusError } from 'expo-server';
 import {
   accounts,
   balanceResets,
+  bankConnections,
   categories,
   categoryGoals,
   expenses,
@@ -11,6 +12,7 @@ import {
   installmentPlans,
   investments,
   members,
+  movements,
   recurringExpenses,
   recurringIncomes,
   recurringInvestments,
@@ -882,7 +884,30 @@ function investedTotal(
 export async function listInvestments(hid: string, month: string): Promise<InvestmentsMonth> {
   await ensureRecurring(hid, month);
   const db = getDb();
-  const [rows, total, templates, occurrences] = await db.batch([
+  const [moved, rows, total, templates, occurrences] = await db.batch([
+    db
+      .select({
+        id: movements.id,
+        memberId: bankConnections.memberId,
+        type: movements.type,
+        kind: movements.kind,
+        name: movements.name,
+        code: movements.code,
+        amountCents: movements.amountCents,
+        quantity: movements.quantity,
+        movedOn: movements.movedOn,
+      })
+      .from(movements)
+      .innerJoin(bankConnections, eq(bankConnections.id, movements.connectionId))
+      .where(
+        and(
+          eq(movements.householdId, hid),
+          eq(bankConnections.inPortfolio, true),
+          gte(movements.movedOn, monthStart(month)),
+          lte(movements.movedOn, monthEnd(month)),
+        ),
+      )
+      .orderBy(desc(movements.movedOn), asc(movements.name)),
     selectInvestments()
       .where(
         and(
@@ -897,6 +922,7 @@ export async function listInvestments(hid: string, month: string): Promise<Inves
   ]);
   return {
     investments: rows.map(toInvestment),
+    movements: moved,
     monthCents: rows.reduce((sum, r) => sum + r.amountCents, 0),
     totalCents: investedTotal(month, total, templates, occurrences),
   };

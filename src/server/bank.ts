@@ -2,7 +2,7 @@ import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, lte, notExists
 import type { BatchItem } from 'drizzle-orm/batch';
 import { StatusError } from 'expo-server';
 
-import { accounts, bankConnections, captures, expenses, holdings } from '@/db/schema';
+import { accounts, bankConnections, captures, expenses, holdings, movements } from '@/db/schema';
 import { addMonths, monthEnd, monthOf, monthStart, shiftDay, today } from '@/shared/dates';
 import {
   type BankConnection,
@@ -208,12 +208,33 @@ function matchRestated(purchases: BankPurchase[], gone: Received[]) {
   }));
 }
 
+// A year of movements, whole months.
+const movementsFrom = () => monthStart(addMonths(monthOf(today()), -12));
+
 function replaceHoldings(connection: Connection, read: BankReading['holdings']): Query[] {
   if (!read) return [];
   const db = getDb();
   const clear = db.delete(holdings).where(eq(holdings.connectionId, connection.id));
   if (!read.length) return [clear];
   return [clear, db.insert(holdings).values(read.map((h) => ({ ...h, householdId: connection.householdId, connectionId: connection.id })))];
+}
+
+function replaceMovements(connection: Connection, { movements: read, moved }: BankReading, from: string): Query[] {
+  if (!moved.length) return [];
+  const db = getDb();
+  const clear = db
+    .delete(movements)
+    .where(and(eq(movements.connectionId, connection.id), inArray(movements.investmentId, moved), gte(movements.movedOn, from)));
+  const seen = new Map<string, number>();
+  const rows = read
+    .filter((m) => moved.includes(m.investmentId))
+    .map((m) => {
+      const what = JSON.stringify([m.code ?? m.name, m.type, m.movedOn, m.amountCents, m.quantity]);
+      const nth = seen.get(what) ?? 0;
+      seen.set(what, nth + 1);
+      return { ...m, key: `${what}#${nth}`, householdId: connection.householdId, connectionId: connection.id };
+    });
+  return rows.length ? [clear, db.insert(movements).values(rows).onConflictDoNothing()] : [clear];
 }
 
 // The bank was read to the end: keeps the portfolio and the purchases that are new, all or nothing.
@@ -301,6 +322,7 @@ async function store(connection: Connection, reading: BankReading, from: string,
       .set({ error: null, syncedAt: new Date(), bankReadAt: reading.readAt ? new Date(reading.readAt) : null, reading: null })
       .where(eq(bankConnections.id, connection.id)),
     ...replaceHoldings(connection, reading.holdings),
+    ...replaceMovements(connection, reading, movementsFrom()),
     ...restated,
     ...(rows.length ? [db.insert(captures).values(rows).onConflictDoNothing()] : []),
   ]);
@@ -318,7 +340,8 @@ async function step(connection: Connection): Promise<boolean> {
     return Boolean(going.holdings?.length);
   }
   const clientSecret = await decrypt(connection.clientSecret, secretContext(connection.memberId, connection.itemId));
-  const reading = await readMore({ clientId: connection.clientId, clientSecret, itemId: connection.itemId }, going, readFrom);
+  const access = { clientId: connection.clientId, clientSecret, itemId: connection.itemId };
+  const reading = await readMore(access, going, readFrom, connection.inPortfolio ? movementsFrom() : null);
   // With no attempt marked, the next request goes on from here.
   await getDb().update(bankConnections).set({ reading, attemptedAt: null }).where(eq(bankConnections.id, connection.id));
   return false;

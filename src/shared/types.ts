@@ -94,6 +94,8 @@ export type InvestmentsMonth = {
   monthCents: number;
   // Everything invested up to the end of the month, counting recurring months not opened yet.
   totalCents: number;
+  // Money that went in and out of the investments that month, as the banks report it.
+  movements: (Omit<BankMovement, 'investmentId'> & { id: string; memberId: string })[];
 };
 
 export type MonthEntries = {
@@ -223,16 +225,39 @@ export type BankHolding = {
   valuedOn: string | null;
 };
 
+export type BankMovement = {
+  // Pluggy's id of the investment it belongs to.
+  investmentId: string;
+  // BUY is money put in. The others: SELL, TAX, TRANSFER, INTEREST, AMORTIZATION.
+  type: string;
+  kind: HoldingKind;
+  name: string;
+  code: string | null;
+  // What it cost or returned, with fees and taxes when the bank tells them.
+  amountCents: number | null;
+  quantity: number | null;
+  movedOn: string;
+};
+
 export type BankAccount = { id: string; type: 'BANK' | 'CREDIT'; number: string | null };
 
-// A read of a bank in progress. todo: the pages still to ask for, the investments being the part with no account.
+// A read of a bank in progress. todo: the pages still to ask for: the purchases of an account, the movements
+// of an investment or, with neither, the investments.
 export type BankReading = {
   startedAt: string;
   readAt: string | null;
-  todo: { account: BankAccount | null; query: string; page: number }[];
+  todo: {
+    account: BankAccount | null;
+    investment?: Pick<BankMovement, 'kind' | 'name' | 'code'> & { id: string };
+    query: string;
+    page: number;
+  }[];
   purchases: BankPurchase[];
   // Null when the bank did not share the investments this time: what was read before stays.
   holdings: BankHolding[] | null;
+  movements: BankMovement[];
+  // Investments whose movements were read to the end.
+  moved: string[];
 };
 
 export const HOLDING_KINDS = {

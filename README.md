@@ -20,6 +20,14 @@ App de finanças para uma casa (casal ou família), feito com Expo / React Nativ
 - **IA**: SDKs `@anthropic-ai/sdk` e `@anthropic-ai/bedrock-sdk`.
 - **Build e deploy**: EAS Build e EAS Hosting (perfis em `eas.json`).
 
+## App instalado (PWA)
+
+A versão web pode ser instalada no celular pelo navegador ("Adicionar à Tela de Início" no iPhone, "Instalar app" no Android). Cada deploy chega sozinho: ao abrir, o app carrega a versão publicada, e se ele já estava aberto em segundo plano aparece um aviso com o botão **Atualizar**. Publique sempre com `npm run deploy:web`, porque o `expo export` sozinho não gera o service worker.
+
+- `public/`: manifest e ícones.
+- `scripts/sw.template.js` e `scripts/build-pwa.mjs`: service worker e a versão gravada no build.
+- `src/lib/app-update.ts`: verificação de versão nova.
+
 ## Estrutura
 
 ```
@@ -47,6 +55,7 @@ scripts/      importação de planilha, manutenção de dados e teste de isolame
 
 ## Scripts
 
+- `npm run build:web` exporta a web e gera o service worker do PWA. `npm run deploy:web` faz isso e publica no EAS Hosting.
 - `npm run lint` e `npm run typecheck` verificam o código.
 - `npm run db:generate`, `db:migrate` e `db:studio` cuidam do banco com o Drizzle Kit.
 - `scripts/tenant-isolation.test.mjs` testa, contra um servidor rodando, que uma casa não enxerga os dados de outra.

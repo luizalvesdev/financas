@@ -361,7 +361,7 @@ export function MoneyField({
         style={[
           inputStyle(c, highlight),
           compact
-            ? { minHeight: 44, fontSize: 15 }
+            ? { minHeight: 44, fontSize: 16 }
             : { minHeight: 64, fontSize: 28, fontFamily: fonts[800], letterSpacing: -0.5 },
           { fontVariant: ['tabular-nums'] },
         ]}

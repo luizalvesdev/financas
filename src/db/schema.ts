@@ -18,7 +18,7 @@ import {
   uuid,
 } from 'drizzle-orm/pg-core';
 
-import type { Draft, HoldingKind } from '@/shared/types';
+import type { BankReading, Draft, HoldingKind } from '@/shared/types';
 
 const id = () => uuid('id').primaryKey().defaultRandom();
 const createdAt = () => timestamp('created_at', { withTimezone: true }).notNull().defaultNow();
@@ -39,7 +39,7 @@ export const expenseSource = pgEnum('expense_source', [
   'parcela',
   'banco',
 ]);
-export const captureStatus = pgEnum('capture_status', ['lancado', 'revisar', 'ignorado', 'descartado']);
+export const captureStatus = pgEnum('capture_status', ['lancado', 'revisar', 'ignorado', 'descartado', 'recebido']);
 export const incomeSource = pgEnum('income_source', ['manual', 'importado', 'recorrente']);
 
 // A household is the tenant: every row of financial data belongs to exactly one.
@@ -281,6 +281,8 @@ export const bankConnections = pgTable(
     bankReadAt: timestamp('bank_read_at', { withTimezone: true }),
     syncedAt: timestamp('synced_at', { withTimezone: true }),
     attemptedAt: timestamp('attempted_at', { withTimezone: true }),
+    // What was read so far, while a read is going on. Each request does one step of it.
+    reading: jsonb('reading').$type<BankReading>(),
     error: text('error'),
     createdAt: createdAt(),
   },
@@ -331,6 +333,8 @@ export const captures = pgTable(
     draft: jsonb('draft').$type<Draft>(),
     merchant: text('merchant'),
     expenseId: uuid('expense_id').references(() => expenses.id, { onDelete: 'set null' }),
+    // While 'recebido': when a request took it to enter it.
+    claimedAt: timestamp('claimed_at', { withTimezone: true }),
     createdAt: createdAt(),
   },
   (t) => [

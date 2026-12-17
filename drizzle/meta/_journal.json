@@ -99,6 +99,13 @@
       "when": 1797536520730,
       "tag": "0013_bank_in_portfolio",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1797538228552,
+      "tag": "0014_bank_read_in_steps",
+      "breakpoints": true
     }
   ]
 }

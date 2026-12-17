@@ -344,11 +344,14 @@ function splitInstallments(totalCents: number, count: number): number[] {
   return parts;
 }
 
-export async function createExpense(
+// The queries that store an expense. `id` is the expense's, or the one of its first installment.
+export function expenseQueries(
   input: ExpenseInput,
-  me: Me,
-  source: 'manual' | 'ia' | 'banco' = input.rawText ? 'ia' : 'manual',
-): Promise<{ id: string }> {
+  me: Pick<Me, 'id' | 'householdId'>,
+  source: 'manual' | 'ia' | 'banco',
+  closingDay: number | null,
+  id: string,
+) {
   const db = getDb();
   const common = {
     householdId: me.householdId,
@@ -357,7 +360,6 @@ export async function createExpense(
     accountId: input.accountId,
     memberId: input.memberId,
   };
-  const closingDay = await closingDayOf(me.householdId, input.accountId);
   const billingOf = (spentOn: string) => billingMonth(spentOn, input.paymentMethod, closingDay);
 
   if (input.installments && input.installments > 1) {
@@ -365,8 +367,7 @@ export async function createExpense(
     const purchaseMonth = monthOf(input.spentOn);
     const day = Number(input.spentOn.slice(8));
     const parts = splitInstallments(input.amountCents, input.installments);
-    const firstId = crypto.randomUUID();
-    await db.batch([
+    return [
       db.insert(installmentPlans).values({
         id: planId,
         description: input.description,
@@ -379,7 +380,7 @@ export async function createExpense(
         parts.map((amountCents, i) => {
           const spentOn = dateInMonth(addMonths(purchaseMonth, i), day);
           return {
-            id: i === 0 ? firstId : undefined,
+            id: i === 0 ? id : undefined,
             description: input.description,
             amountCents,
             spentOn,
@@ -394,16 +395,14 @@ export async function createExpense(
           };
         }),
       ),
-    ]);
-    return { id: firstId };
+    ];
   }
 
   if (input.recurring) {
     const recurringId = crypto.randomUUID();
-    const id = crypto.randomUUID();
     const month = monthOf(input.spentOn);
     const dayOfMonth = Number((input.nextOn ?? input.spentOn).slice(8));
-    await db.batch([
+    return [
       db.insert(recurringExpenses).values({
         id: recurringId,
         description: input.description,
@@ -429,13 +428,12 @@ export async function createExpense(
       ...(input.nextOn
         ? [db.insert(expenses).values(monthsAfterFirst({ householdId: me.householdId, ...input }, recurringId, month, input.nextOn))]
         : []),
-    ]);
-    return { id };
+    ];
   }
 
-  const [row] = await db
-    .insert(expenses)
-    .values({
+  return [
+    db.insert(expenses).values({
+      id,
       description: input.description,
       amountCents: input.amountCents,
       spentOn: input.spentOn,
@@ -445,9 +443,19 @@ export async function createExpense(
       source,
       rawText: input.rawText,
       createdByMemberId: me.id,
-    })
-    .returning({ id: expenses.id });
-  return row;
+    }),
+  ];
+}
+
+export async function createExpense(
+  input: ExpenseInput,
+  me: Me,
+  source: 'manual' | 'ia' | 'banco' = input.rawText ? 'ia' : 'manual',
+): Promise<{ id: string }> {
+  const id = crypto.randomUUID();
+  const [first, ...rest] = expenseQueries(input, me, source, await closingDayOf(me.householdId, input.accountId), id);
+  await getDb().batch([first, ...rest]);
+  return { id };
 }
 
 // For a recurrence whose first charge differs: the months between it and nextOn are stored as deleted

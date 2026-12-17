@@ -42,9 +42,10 @@ const access = { clientId: randomUUID(), clientSecret: `pluggy_sk_${RUN}`, itemI
 const otherItem = randomUUID();
 const card = randomUUID();
 const checking = randomUUID();
-const fake = { secretExpired: false, status: 'UPDATED', down: false, transactions: [], investments: [], investmentsPageSize: 500, investmentsDown: false, pageSize: 500, reads: 0 };
+const fake = { secretExpired: false, status: 'UPDATED', down: false, transactions: [], investments: [], investmentsPageSize: 500, investmentsDown: false, pageSize: 500, reads: 0, calls: 0 };
 
 const pluggy = createServer(async (req, res) => {
+  fake.calls++;
   const url = new URL(req.url, 'http://localhost');
   const reply = (status, data) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(data));
   if (fake.down) return reply(500, {});
@@ -107,12 +108,28 @@ describe('purchases from the bank', () => {
   let A, B, nubank, virtual, connectionId;
   const connect = (token, body = {}) =>
     api('POST', 'bank', { token, body: { name: 'Nubank', accountId: nubank, startsOn: TODAY, ...access, ...body } });
+  // Like the app: one short step per call, until there are no more.
+  const readAll = async ({ parallel = false } = {}) => {
+    const total = { entered: 0, review: 0, holdings: false, calls: 0 };
+    for (let more = true; more; total.calls++) {
+      assert.ok(total.calls < 60, 'the read never ends');
+      const before = fake.calls;
+      const { status, text, data } = await api('POST', 'bank/sync', { token: A.token, body: {} });
+      assert.equal(status, 200, text);
+      // The hosting allows 10 calls per request, and some go to the database.
+      if (!parallel) assert.ok(fake.calls - before <= 6, `${fake.calls - before} calls to Pluggy in one request`);
+      total.entered += data.entered;
+      total.review += data.review;
+      total.holdings ||= data.holdings;
+      Object.assign(total, { problems: data.problems, unfinished: data.unfinished });
+      more = data.more;
+    }
+    return total;
+  };
   // The server does not read the same bank twice in a few seconds; renewing the access clears that.
   const sync = async () => {
     assert.equal((await connect(A.token)).status, 201);
-    const res = await api('POST', 'bank/sync', { token: A.token, body: {} });
-    assert.equal(res.status, 200, res.text);
-    return res.data;
+    return readAll();
   };
   const arrive = (...transactions) => {
     fake.transactions.push(...transactions);
@@ -168,7 +185,8 @@ describe('purchases from the bank', () => {
   test('two apps opened together read the bank once', async () => {
     fake.transactions.push(purchase('DROGARIA SAO PAULO', 23.1));
     await connect(A.token);
-    await Promise.all([1, 2, 3].map(() => api('POST', 'bank/sync', { token: A.token, body: {} })));
+    await Promise.all([1, 2, 3].map(() => readAll({ parallel: true })));
+    await readAll();
     assert.equal((await expenses()).filter((e) => e.amountCents === 2310).length, 1);
   });
 
@@ -301,11 +319,21 @@ describe('purchases from the bank', () => {
     const count = (await expenses()).length;
     fake.transactions.push(...Array.from({ length: 19 }, (_, i) => purchase('SUPERMERCADO BOM PRECO', 200 + i)));
     await connect(A.token);
-    let calls = 0;
-    for (let more = true; more; calls++) more = (await api('POST', 'bank/sync', { token: A.token, body: {} })).data.more;
-    assert.equal(calls, 3);
+    const result = await readAll();
+    assert.deepEqual(summary(result), { entered: 19, review: 0 });
+    assert.ok(result.calls > 5, `${result.calls} calls`);
     assert.equal((await expenses()).length, count + 19);
     fake.pageSize = 500;
+  });
+
+  test('a read left halfway by one app is finished by the next', async () => {
+    const count = (await expenses()).length;
+    fake.transactions.push(purchase('SUPERMERCADO BOM PRECO', 321));
+    await connect(A.token);
+    const first = (await api('POST', 'bank/sync', { token: A.token, body: {} })).data;
+    assert.deepEqual([first.more, first.entered], [true, 0]);
+    assert.equal((await expenses()).length, count);
+    assert.deepEqual(summary(await readAll()), { entered: 1, review: 0 });
   });
 
   describe('portfolio', () => {
@@ -378,8 +406,8 @@ describe('purchases from the bank', () => {
       const created = await api('POST', 'bank', { token: A.token, body: other });
       assert.equal(created.status, 201, created.text);
       assert.ok(!created.text.includes(access.clientSecret));
-      const result = await api('POST', 'bank/sync', { token: A.token, body: {} });
-      assert.deepEqual(result.data.problems, []);
+      const result = await readAll();
+      assert.deepEqual([result.problems, result.unfinished], [[], []]);
       assert.deepEqual((await portfolio()).holdings.map((h) => h.bank).sort(), ['C6', 'Nubank']);
       assert.equal((await api('DELETE', `bank/${created.data.id}`, { token: A.token })).status, 204);
       assert.deepEqual((await portfolio()).holdings.map((h) => h.bank), ['Nubank']);
@@ -398,15 +426,16 @@ describe('purchases from the bank', () => {
       Object.assign(fake, { secretExpired: false, status: 'UPDATED', down: false });
       connectionId = (await connect(A.token)).data.id;
       Object.assign(fake, change);
-      const { data } = await api('POST', 'bank/sync', { token: A.token, body: {} });
-      assert.match(data.problems[0], message);
+      assert.match((await readAll()).problems[0], message);
       Object.assign(fake, { secretExpired: false, status: 'UPDATED', down: false });
     };
     await problem({ secretExpired: true }, /Secret do Pluggy venceu/);
     await problem({ status: 'LOGIN_ERROR' }, /autorize de novo/);
     await problem({ down: true }, /não respondeu/);
     const count = (await expenses()).length;
-    assert.deepEqual(await sync(), { entered: 0, review: 0, more: false, holdings: true, problems: [] });
+    const { calls, ...result } = await sync();
+    assert.ok(calls > 1);
+    assert.deepEqual(result, { entered: 0, review: 0, holdings: true, problems: [], unfinished: [] });
     assert.equal((await expenses()).length, count, 'connecting the same bank again brings nothing twice');
   });
 
@@ -417,7 +446,14 @@ describe('purchases from the bank', () => {
     assert.equal((await api('GET', 'captures', { token: B.token })).data.length, 0);
     const reads = fake.reads;
     await connect(A.token);
-    assert.deepEqual((await api('POST', 'bank/sync', { token: B.token, body: { force: true } })).data, { entered: 0, review: 0, more: false, holdings: false, problems: [] });
+    assert.deepEqual((await api('POST', 'bank/sync', { token: B.token, body: { force: true } })).data, {
+      entered: 0,
+      review: 0,
+      more: false,
+      holdings: false,
+      problems: [],
+      unfinished: [],
+    });
     assert.equal(fake.reads, reads, 'B does not read the bank of A');
     assert.equal((await api('DELETE', `bank/${connectionId}`, { token: B.token })).status, 404);
     assert.equal((await api('DELETE', `bank/${connectionId}`, { token: A.token })).status, 204);

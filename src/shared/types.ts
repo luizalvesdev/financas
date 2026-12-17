@@ -173,7 +173,8 @@ export type Draft = {
   duplicateOf?: string | null;
 };
 
-export type CaptureStatus = 'lancado' | 'revisar' | 'ignorado' | 'descartado';
+// recebido: stored, and about to be entered.
+export type CaptureStatus = 'lancado' | 'revisar' | 'ignorado' | 'descartado' | 'recebido';
 
 export type Capture = { id: string; text: string; status: CaptureStatus; createdAt: string };
 
@@ -189,7 +190,48 @@ export type BankConnection = {
 
 // problems: what keeps a bank from being read, to show the person. more: call again for the rest.
 // holdings: a portfolio was read, so the screens showing it are out of date.
-export type BankSync = { entered: number; review: number; more: boolean; holdings: boolean; problems: string[] };
+// unfinished: banks whose last read did not reach the end, and will be tried again.
+export type BankSync = { entered: number; review: number; more: boolean; holdings: boolean; problems: string[]; unfinished: string[] };
+
+export type BankPurchase = {
+  // Pluggy's own id changes when a card bill closes; the bank's id does not, when there is one.
+  key: string;
+  text: string;
+  merchant: string;
+  // Null when the bank only reports the amount in another currency.
+  amountCents: number | null;
+  // What each installment costs, or the whole amount when there are none.
+  chargeCents: number | null;
+  installments: number | null;
+  purchasedOn: string;
+  paymentMethod: 'credito' | 'debito';
+  cardEnding: string | null;
+};
+
+export type BankHolding = {
+  kind: HoldingKind;
+  name: string;
+  code: string | null;
+  issuer: string | null;
+  rate: string | null;
+  quantity: number | null;
+  valueCents: number | null;
+  investedCents: number | null;
+  dueOn: string | null;
+  valuedOn: string | null;
+};
+
+export type BankAccount = { id: string; type: 'BANK' | 'CREDIT'; number: string | null };
+
+// A read of a bank in progress. todo: the pages still to ask for, the investments being the part with no account.
+export type BankReading = {
+  startedAt: string;
+  readAt: string | null;
+  todo: { account: BankAccount | null; query: string; page: number }[];
+  purchases: BankPurchase[];
+  // Null when the bank did not share the investments this time: what was read before stays.
+  holdings: BankHolding[] | null;
+};
 
 export const HOLDING_KINDS = {
   cdi: 'Renda fixa pós (CDI e Selic)',

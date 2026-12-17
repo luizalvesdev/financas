@@ -1,17 +1,21 @@
-import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, lte, notExists, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, lte, notExists, or, sql } from 'drizzle-orm';
+import type { BatchItem } from 'drizzle-orm/batch';
 import { StatusError } from 'expo-server';
 
-import { bankConnections, captures, expenses, holdings, members } from '@/db/schema';
+import { accounts, bankConnections, captures, expenses, holdings } from '@/db/schema';
 import { monthEnd, monthOf, monthStart, shiftDay, today } from '@/shared/dates';
-import type { BankConnection, BankSync, Capture, Draft, ExpenseInput, Holding, Lookups, Portfolio } from '@/shared/types';
+import type { BankConnection, BankPurchase, BankReading, BankSync, Capture, Draft, ExpenseInput, Holding, Lookups, Portfolio } from '@/shared/types';
 
 import { describeShops, type Shop } from './ai';
 import type { Me } from './auth';
 import { getDb } from './db';
-import { createExpense, ensureRecurring, lookups as loadLookups } from './finance';
+import { createExpense, ensureRecurring, expenseQueries, lookups as loadLookups } from './finance';
 import { notFound } from './http';
-import { type BankHolding, BankProblem, type BankPurchase, checkAccess, readBank } from './pluggy';
+import { BankProblem, checkAccess, readMore } from './pluggy';
 import { decrypt, encrypt } from './secret';
+
+// The hosting allows 10 outgoing calls per request, and each query to the database or to Pluggy is one.
+// So a read is made of short steps, one per request, and the app calls again while there are more.
 
 // Pluggy reads the bank once a day, so there is no gain in asking more often than this.
 const SYNC_EVERY_MS = 60 * 60_000;
@@ -20,14 +24,20 @@ const FORCE_AFTER_MS = 15_000;
 // A purchase can reach Pluggy days after it was made.
 const WINDOW_DAYS = 45;
 const NEAR_DAYS = 5;
-// Keeps each request short; the app calls again while there are more.
+// A read left halfway starts over, instead of mixing what the bank said then and now.
+const STALE_AFTER_MS = 4 * 60_000;
+// Purchases entered by one request.
 const BATCH = 8;
+// More than it takes to enter them, AI included: past this, the request was cut and another one takes over.
+const CLAIM_MS = 2 * 60_000;
 
 type Connection = typeof bankConnections.$inferSelect;
+type Query = BatchItem<'pg'>;
 type Received = { id: string; key: string; text: string; amountCents: number | null; purchasedOn: string | null };
 
 const secretContext = (memberId: string, itemId: string) => `${memberId}:${itemId}`;
 const captureKey = (memberId: string, purchase: BankPurchase) => `${memberId}:${purchase.key}`;
+const ago = (ms: number) => new Date(Date.now() - ms);
 const sameText = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 type NewConnection = { name: string; accountId: string | null; itemId: string; startsOn: string };
@@ -55,7 +65,7 @@ export async function connect(
     throw new StatusError(502, 'O Pluggy não respondeu, tente de novo');
   }
   // The same bank again only renews its access: the start day stays.
-  const renewed = { name, accountId, clientId, clientSecret: encrypted, error: null, attemptedAt: null };
+  const renewed = { name, accountId, clientId, clientSecret: encrypted, error: null, attemptedAt: null, reading: null };
   const [row] = await getDb()
     .insert(bankConnections)
     .values({ ...renewed, householdId: me.householdId, memberId: me.id, itemId, startsOn })
@@ -111,8 +121,8 @@ async function rememberedShops(hid: string, merchants: string[]): Promise<Map<st
   return new Map(rows.map((r) => [r.shop, r]));
 }
 
-async function readShops(hid: string, purchases: BankPurchase[], lookups: Lookups): Promise<Map<string, Shop>> {
-  const written = new Map(purchases.map((p) => [p.merchant.toLowerCase(), p.merchant]));
+async function readShops(hid: string, names: string[], lookups: Lookups): Promise<Map<string, Shop>> {
+  const written = new Map(names.map((name) => [name.toLowerCase(), name]));
   const merchants = [...written.keys()];
   const shops = await rememberedShops(hid, merchants);
   const open = new Set(lookups.categories.filter((c) => !c.archived).map((c) => c.id));
@@ -132,28 +142,34 @@ async function readShops(hid: string, purchases: BankPurchase[], lookups: Lookup
 }
 
 // An expense typed by hand around that day, or a subscription already entered as recurring that month.
-async function findDuplicate(hid: string, purchase: BankPurchase): Promise<string | null> {
-  if (!purchase.chargeCents) return null;
+async function findDuplicates(hid: string, purchases: BankPurchase[]): Promise<(purchase: BankPurchase) => string | null> {
+  const charges = [...new Set(purchases.map((p) => p.chargeCents).filter((c) => c !== null))];
+  if (!charges.length) return () => null;
   const db = getDb();
-  const month = monthOf(purchase.purchasedOn);
-  await ensureRecurring(hid, month);
-  const [row] = await db
-    .select({ description: expenses.description })
+  const days = purchases.map((p) => p.purchasedOn).sort();
+  const months = [...new Set(days.map(monthOf))];
+  // Each month costs two calls. Older ones than these were already opened in the app.
+  for (const month of months.slice(-2)) await ensureRecurring(hid, month);
+  const rows = await db
+    .select({ description: expenses.description, amountCents: expenses.amountCents, spentOn: expenses.spentOn, recurringId: expenses.recurringExpenseId })
     .from(expenses)
     .where(
       and(
         eq(expenses.householdId, hid),
         isNull(expenses.deletedAt),
-        eq(expenses.amountCents, purchase.chargeCents),
-        or(
-          and(gte(expenses.spentOn, shiftDay(purchase.purchasedOn, -3)), lte(expenses.spentOn, shiftDay(purchase.purchasedOn, 3))),
-          and(isNotNull(expenses.recurringExpenseId), gte(expenses.spentOn, monthStart(month)), lte(expenses.spentOn, monthEnd(month))),
-        ),
+        inArray(expenses.amountCents, charges),
+        gte(expenses.spentOn, shiftDay(monthStart(months[0]), -3)),
+        lte(expenses.spentOn, shiftDay(monthEnd(months[months.length - 1]), 3)),
         notExists(db.select({ one: sql`1` }).from(captures).where(eq(captures.expenseId, expenses.id))),
       ),
-    )
-    .limit(1);
-  return row?.description ?? null;
+    );
+  return ({ chargeCents, purchasedOn }) =>
+    rows.find(
+      (e) =>
+        e.amountCents === chargeCents &&
+        ((e.spentOn >= shiftDay(purchasedOn, -3) && e.spentOn <= shiftDay(purchasedOn, 3)) ||
+          (e.recurringId !== null && monthOf(e.spentOn) === monthOf(purchasedOn))),
+    )?.description ?? null;
 }
 
 const isNear = (purchase: BankPurchase, r: Received) =>
@@ -179,191 +195,265 @@ function matchRestated(purchases: BankPurchase[], gone: Received[]) {
   }));
 }
 
-function accountOf(purchase: BankPurchase, connection: Connection, lookups: Lookups): string | null {
-  const byCard = lookups.accounts.find((a) => !a.archived && purchase.cardEnding && a.cardEndings.includes(purchase.cardEnding));
-  return byCard?.id ?? connection.accountId;
+function replaceHoldings(connection: Connection, read: BankReading['holdings']): Query[] {
+  if (!read) return [];
+  const db = getDb();
+  const clear = db.delete(holdings).where(eq(holdings.connectionId, connection.id));
+  if (!read.length) return [clear];
+  return [clear, db.insert(holdings).values(read.map((h) => ({ ...h, householdId: connection.householdId, connectionId: connection.id })))];
 }
 
-async function enter(me: Me, connection: Connection, purchase: BankPurchase, shop: Shop | undefined, lookups: Lookups, restated?: Received) {
+// The bank was read to the end: keeps the portfolio and the purchases that are new, all or nothing.
+async function store(connection: Connection, reading: BankReading, from: string, readFrom: string): Promise<void> {
   const db = getDb();
-  const draft: Draft = {
-    kind: 'expense',
-    description: shop?.name ?? purchase.merchant.slice(0, 200),
-    amountCents: purchase.amountCents,
-    date: purchase.purchasedOn,
-    categoryId: shop?.categoryId ?? null,
-    paymentMethod: purchase.paymentMethod,
-    accountId: accountOf(purchase, connection, lookups),
-    memberId: me.id,
-    installments: purchase.installments,
-    rawText: purchase.text,
-    duplicateOf: restated?.text ?? (await findDuplicate(me.householdId, purchase)),
-  };
-  // Stored before it is entered: if anything fails from here on, it waits for review.
-  const [row] = await db
-    .insert(captures)
-    .values({
-      householdId: me.householdId,
-      memberId: me.id,
+  const { memberId, householdId } = connection;
+  const { purchases } = reading;
+  const day = today();
+  const keys = new Set(purchases.map((p) => captureKey(memberId, p)));
+  const [received, cards] = await db.batch([
+    db
+      .select({
+        id: captures.id,
+        key: captures.dedupeKey,
+        text: captures.text,
+        amountCents: captures.amountCents,
+        purchasedOn: captures.purchasedOn,
+      })
+      .from(captures)
+      .where(
+        and(
+          eq(captures.memberId, memberId),
+          or(
+            // Purchases of a bank that was disconnected and connected again have no connection.
+            and(or(eq(captures.connectionId, connection.id), isNull(captures.connectionId)), gte(captures.purchasedOn, readFrom)),
+            keys.size ? inArray(captures.dedupeKey, [...keys]) : undefined,
+          ),
+        ),
+      ),
+    db
+      .select({ id: accounts.id, cardEndings: accounts.cardEndings })
+      .from(accounts)
+      .where(and(eq(accounts.householdId, householdId), isNull(accounts.archivedAt))),
+  ]);
+  const known = new Set(received.map((r) => r.key));
+  const gone = received.filter((r) => !keys.has(r.key));
+  const unseen = purchases.filter((p) => !known.has(captureKey(memberId, p)) && p.purchasedOn >= from && p.purchasedOn <= day);
+  const matches = matchRestated(unseen, gone);
+  const restated = matches.flatMap(({ purchase, same }) =>
+    same
+      ? [
+          db
+            .update(captures)
+            .set({ dedupeKey: captureKey(memberId, purchase), purchasedOn: purchase.purchasedOn, connectionId: connection.id })
+            .where(eq(captures.id, same.id)),
+        ]
+      : [],
+  );
+  const fresh = matches.filter((m) => !m.same);
+  const duplicateOf = await findDuplicates(
+    householdId,
+    fresh.map((f) => f.purchase),
+  );
+  const rows = fresh.map(({ purchase, maybe }) => {
+    const card = cards.find((c) => purchase.cardEnding && c.cardEndings.includes(purchase.cardEnding));
+    const draft: Draft = {
+      kind: 'expense',
+      description: purchase.merchant.slice(0, 200),
+      amountCents: purchase.amountCents,
+      date: purchase.purchasedOn,
+      categoryId: null,
+      paymentMethod: purchase.paymentMethod,
+      accountId: card?.id ?? connection.accountId,
+      memberId,
+      installments: purchase.installments,
+      rawText: purchase.text,
+      duplicateOf: maybe?.text ?? duplicateOf(purchase),
+    };
+    return {
+      householdId,
+      memberId,
       connectionId: connection.id,
       text: purchase.text,
       merchant: purchase.merchant,
       amountCents: purchase.amountCents,
       purchasedOn: purchase.purchasedOn,
-      dedupeKey: captureKey(me.id, purchase),
+      dedupeKey: captureKey(memberId, purchase),
+      status: 'recebido' as const,
       draft,
-    })
-    .onConflictDoNothing()
-    .returning({ id: captures.id });
-  if (!row) return null;
-  if (!draft.amountCents || !draft.categoryId || draft.duplicateOf) return 'review' as const;
-  try {
-    await confirm(me, row.id, {
-      description: draft.description,
-      amountCents: draft.amountCents,
-      spentOn: draft.date,
-      categoryId: draft.categoryId,
-      paymentMethod: purchase.paymentMethod,
-      accountId: draft.accountId,
-      memberId: me.id,
-      paid: purchase.paymentMethod === 'debito',
-      installments: draft.installments ?? undefined,
-      rawText: purchase.text,
-    });
-    return 'entered' as const;
-  } catch (error) {
-    console.error('Purchase left for review', row.id, error);
-    return 'review' as const;
-  }
-}
-
-// Both run in one transaction, so the portfolio is never seen half read.
-async function replaceHoldings(connection: Connection, read: BankHolding[]): Promise<void> {
-  const db = getDb();
-  const clear = db.delete(holdings).where(eq(holdings.connectionId, connection.id));
-  if (!read.length) return void (await clear);
+    };
+  });
   await db.batch([
-    clear,
-    db.insert(holdings).values(read.map((h) => ({ ...h, householdId: connection.householdId, connectionId: connection.id }))),
+    db
+      .update(bankConnections)
+      .set({ error: null, syncedAt: new Date(), bankReadAt: reading.readAt ? new Date(reading.readAt) : null, reading: null })
+      .where(eq(bankConnections.id, connection.id)),
+    ...replaceHoldings(connection, reading.holdings),
+    ...restated,
+    ...(rows.length ? [db.insert(captures).values(rows).onConflictDoNothing()] : []),
   ]);
 }
 
-async function syncOne(me: Me, connection: Connection): Promise<Omit<BankSync, 'problems'>> {
-  const db = getDb();
-  const day = today();
-  const windowStart = shiftDay(day, -WINDOW_DAYS);
+// One step of reading a bank. Says whether it ended with a new portfolio.
+async function step(connection: Connection): Promise<boolean> {
+  const windowStart = shiftDay(today(), -WINDOW_DAYS);
   const from = connection.startsOn > windowStart ? connection.startsOn : windowStart;
   // Read a little before the window, so a purchase is not taken as gone just for being at its edge.
   const readFrom = shiftDay(from, -NEAR_DAYS);
-  const clientSecret = await decrypt(connection.clientSecret, secretContext(me.id, connection.itemId));
-  const access = { clientId: connection.clientId, clientSecret, itemId: connection.itemId };
-  const { purchases, holdings: held, readAt } = await readBank(access, readFrom);
-  if (held) await replaceHoldings(connection, held);
-
-  const keys = new Set(purchases.map((p) => captureKey(me.id, p)));
-  const received: Received[] = await db
-    .select({
-      id: captures.id,
-      key: captures.dedupeKey,
-      text: captures.text,
-      amountCents: captures.amountCents,
-      purchasedOn: captures.purchasedOn,
-    })
-    .from(captures)
-    .where(
-      and(
-        eq(captures.memberId, me.id),
-        or(
-          // Purchases of a bank that was disconnected and connected again have no connection.
-          and(or(eq(captures.connectionId, connection.id), isNull(captures.connectionId)), gte(captures.purchasedOn, readFrom)),
-          keys.size ? inArray(captures.dedupeKey, [...keys]) : undefined,
-        ),
-      ),
-    );
-  const known = new Set(received.map((r) => r.key));
-  const gone = received.filter((r) => !keys.has(r.key));
-  const unseen = purchases.filter((p) => !known.has(captureKey(me.id, p)) && p.purchasedOn >= from && p.purchasedOn <= day);
-  const matches = matchRestated(unseen, gone);
-  for (const { purchase, same } of matches) {
-    if (!same) continue;
-    await db
-      .update(captures)
-      .set({ dedupeKey: captureKey(me.id, purchase), purchasedOn: purchase.purchasedOn, connectionId: connection.id })
-      .where(eq(captures.id, same.id));
+  const going = connection.reading && new Date(connection.reading.startedAt) > ago(STALE_AFTER_MS) ? connection.reading : null;
+  if (going && !going.todo.length) {
+    await store(connection, going, from, readFrom);
+    return Boolean(going.holdings?.length);
   }
-  const fresh = matches.filter((m) => !m.same);
-
-  fresh.sort((a, b) => a.purchase.purchasedOn.localeCompare(b.purchase.purchasedOn));
-  const batch = fresh.slice(0, BATCH);
-  const result = { entered: 0, review: 0, more: fresh.length > batch.length, holdings: Boolean(held?.length) };
-  if (batch.length) {
-    const lookups = await loadLookups(me);
-    const shops = await readShops(
-      me.householdId,
-      batch.map((b) => b.purchase),
-      lookups,
-    );
-    for (const { purchase, maybe } of batch) {
-      const outcome = await enter(me, connection, purchase, shops.get(purchase.merchant.toLowerCase()), lookups, maybe);
-      if (outcome) result[outcome]++;
-    }
-  }
-  await db
-    .update(bankConnections)
-    .set({ error: null, syncedAt: new Date(), bankReadAt: readAt, ...(result.more && { attemptedAt: null }) })
-    .where(eq(bankConnections.id, connection.id));
-  return result;
+  const clientSecret = await decrypt(connection.clientSecret, secretContext(connection.memberId, connection.itemId));
+  const reading = await readMore({ clientId: connection.clientId, clientSecret, itemId: connection.itemId }, going, readFrom);
+  // With no attempt marked, the next request goes on from here.
+  await getDb().update(bankConnections).set({ reading, attemptedAt: null }).where(eq(bankConnections.id, connection.id));
+  return false;
 }
 
-// Reads every bank of the household that is due, so whoever opens the app sees the purchases of both.
-export async function sync(me: Me, force: boolean): Promise<BankSync> {
+// Takes one bank of the household that is due, so whoever opens the app sees the purchases of both.
+// Marking the attempt keeps two open apps from reading the same bank at once.
+async function claimConnection(me: Me, force: boolean) {
   const db = getDb();
-  const ago = (ms: number) => new Date(Date.now() - ms);
-  // Marking the attempt first keeps two open apps from reading the same bank at once.
-  const due = await db
-    .update(bankConnections)
-    .set({ attemptedAt: new Date() })
+  const mine = eq(bankConnections.householdId, me.householdId);
+  const unfinished = or(isNull(bankConnections.syncedAt), lt(bankConnections.syncedAt, bankConnections.attemptedAt));
+  const due = db
+    .select({ id: bankConnections.id })
+    .from(bankConnections)
     .where(
       and(
-        eq(bankConnections.householdId, me.householdId),
+        mine,
         or(
           isNull(bankConnections.attemptedAt),
-          lt(bankConnections.attemptedAt, ago(force ? FORCE_AFTER_MS : SYNC_EVERY_MS)),
+          lt(bankConnections.attemptedAt, ago(SYNC_EVERY_MS)),
           // The last attempt failed, or was cut before the end.
-          and(
-            lt(bankConnections.attemptedAt, ago(RETRY_AFTER_MS)),
-            or(isNull(bankConnections.syncedAt), lt(bankConnections.syncedAt, bankConnections.attemptedAt)),
-          ),
+          and(lt(bankConnections.attemptedAt, ago(RETRY_AFTER_MS)), unfinished),
         ),
       ),
     )
-    .returning();
-
-  const total: BankSync = { entered: 0, review: 0, more: false, holdings: false, problems: [] };
-  for (const connection of due) {
-    try {
-      const [owner] = await db
-        .select({ id: members.id, name: members.name, email: members.email, householdId: members.householdId })
-        .from(members)
-        .where(eq(members.id, connection.memberId));
-      const result = await syncOne(owner, connection);
-      total.entered += result.entered;
-      total.review += result.review;
-      total.more ||= result.more;
-      total.holdings ||= result.holdings;
-    } catch (error) {
-      console.error('Bank sync failed', connection.id, error);
-      const message = error instanceof BankProblem ? error.message : 'O Pluggy não respondeu. O app tenta de novo sozinho.';
-      await db.update(bankConnections).set({ error: message }).where(eq(bankConnections.id, connection.id));
-    }
-  }
+    .orderBy(sql`${bankConnections.attemptedAt} nulls first`, asc(bankConnections.createdAt))
+    .limit(1)
+    .for('update', { skipLocked: true });
+  const claim = db.update(bankConnections).set({ attemptedAt: new Date() }).where(eq(bankConnections.id, due)).returning();
   // Only the owner can fix a connection, so only they are told.
-  const broken = await db
+  const trouble = db
     .select({ name: bankConnections.name, error: bankConnections.error })
     .from(bankConnections)
-    .where(and(eq(bankConnections.memberId, me.id), isNotNull(bankConnections.error)));
-  total.problems = broken.map((b) => `${b.name}: ${b.error}`);
-  return total;
+    .where(and(eq(bankConnections.memberId, me.id), or(isNotNull(bankConnections.error), unfinished)))
+    .orderBy(asc(bankConnections.createdAt));
+  if (!force) {
+    const [[connection], rows] = await db.batch([claim, trouble]);
+    return { connection: connection as Connection | undefined, trouble: rows };
+  }
+  const again = db
+    .update(bankConnections)
+    .set({ attemptedAt: null, reading: null })
+    .where(and(mine, lt(bankConnections.attemptedAt, ago(FORCE_AFTER_MS))));
+  const [, [connection], rows] = await db.batch([again, claim, trouble]);
+  return { connection: connection as Connection | undefined, trouble: rows };
+}
+
+// Names, classifies and enters the next purchases received, for both people of the household.
+async function enterReceived(me: Me): Promise<{ entered: number; review: number } | null> {
+  const db = getDb();
+  const next = db
+    .select({ id: captures.id })
+    .from(captures)
+    .where(
+      and(
+        eq(captures.householdId, me.householdId),
+        eq(captures.status, 'recebido'),
+        or(isNull(captures.claimedAt), lt(captures.claimedAt, ago(CLAIM_MS))),
+      ),
+    )
+    .orderBy(asc(captures.purchasedOn), asc(captures.createdAt))
+    .limit(BATCH)
+    .for('update', { skipLocked: true });
+  const taken = await db
+    .update(captures)
+    .set({ claimedAt: new Date() })
+    .where(sql`${captures.id} = any(array${next})`)
+    .returning();
+  if (!taken.length) return null;
+
+  const waiting = (id: string) => and(eq(captures.id, id), eq(captures.status, 'recebido'));
+  const lookups = await loadLookups(me);
+  const shops = await readShops(
+    me.householdId,
+    taken.map((t) => t.merchant ?? t.text),
+    lookups,
+  );
+  let entered = 0;
+  const queries = taken.flatMap(({ id, memberId, householdId, merchant, text, draft }): Query[] => {
+    const shop = shops.get((merchant ?? text).toLowerCase());
+    const named = draft && { ...draft, description: shop?.name ?? draft.description, categoryId: shop?.categoryId ?? null };
+    if (!named?.amountCents || !named.categoryId || !named.paymentMethod || named.duplicateOf) {
+      return [db.update(captures).set({ status: 'revisar', draft: named }).where(waiting(id))];
+    }
+    entered++;
+    const input: ExpenseInput = {
+      description: named.description,
+      amountCents: named.amountCents,
+      spentOn: named.date,
+      categoryId: named.categoryId,
+      paymentMethod: named.paymentMethod,
+      accountId: named.accountId,
+      memberId,
+      paid: named.paymentMethod === 'debito',
+      installments: named.installments ?? undefined,
+      rawText: named.rawText,
+    };
+    const closingDay = lookups.accounts.find((a) => a.id === named.accountId)?.closingDay ?? null;
+    return [
+      // With the purchase's own id, entering it a second time fails instead of repeating the expense.
+      ...expenseQueries(input, { id: memberId, householdId }, 'banco', closingDay, id),
+      db.update(captures).set({ status: 'lancado', expenseId: id, draft: null }).where(waiting(id)),
+    ];
+  });
+  try {
+    await db.batch(queries as [Query, ...Query[]]);
+    return { entered, review: taken.length - entered };
+  } catch (error) {
+    console.error('Purchases left for review', error);
+    await db
+      .update(captures)
+      .set({ status: 'revisar' })
+      .where(
+        and(
+          inArray(
+            captures.id,
+            taken.map((t) => t.id),
+          ),
+          eq(captures.status, 'recebido'),
+        ),
+      );
+    return { entered: 0, review: taken.length };
+  }
+}
+
+// One step per call: part of reading a bank, or a few purchases. `more` says to call again.
+export async function sync(me: Me, force: boolean): Promise<BankSync> {
+  const { connection, trouble } = await claimConnection(me, force);
+  const result: BankSync = {
+    entered: 0,
+    review: 0,
+    more: true,
+    holdings: false,
+    problems: trouble.filter((t) => t.error).map((t) => `${t.name}: ${t.error}`),
+    unfinished: trouble.filter((t) => !t.error).map((t) => t.name),
+  };
+  if (!connection) {
+    const done = await enterReceived(me);
+    return done ? { ...result, ...done } : { ...result, more: false };
+  }
+  try {
+    return { ...result, holdings: await step(connection) };
+  } catch (error) {
+    console.error('Bank sync failed', connection.id, error);
+    const message = error instanceof BankProblem ? error.message : 'O Pluggy não respondeu. O app tenta de novo sozinho.';
+    await getDb().update(bankConnections).set({ error: message, reading: null }).where(eq(bankConnections.id, connection.id));
+    return result;
+  }
 }
 
 // Claims the capture first, so confirming it twice cannot create two expenses.

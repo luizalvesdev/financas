@@ -277,6 +277,8 @@ export const bankConnections = pgTable(
     startsOn: day('starts_on').notNull(),
     // Off when what is kept there is savings, not investments.
     inPortfolio: boolean('in_portfolio').notNull().default(true),
+    // On when the fixed income kept there is the emergency reserve.
+    holdsReserve: boolean('holds_reserve').notNull().default(false),
     // Last time the bank itself was read by Pluggy.
     bankReadAt: timestamp('bank_read_at', { withTimezone: true }),
     syncedAt: timestamp('synced_at', { withTimezone: true }),

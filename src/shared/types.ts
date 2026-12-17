@@ -183,6 +183,8 @@ export type BankConnection = {
   name: string;
   accountId: string | null;
   inPortfolio: boolean;
+  // Its fixed income is the emergency reserve.
+  holdsReserve: boolean;
   bankReadAt: string | null;
   syncedAt: string | null;
   error: string | null;
@@ -246,6 +248,7 @@ export const HOLDING_KINDS = {
   outro: 'Outros',
 } as const;
 export type HoldingKind = keyof typeof HOLDING_KINDS;
+export const isFixedIncome = (kind: HoldingKind) => kind === 'cdi' || kind === 'inflacao' || kind === 'prefixado' || kind === 'renda_fixa';
 
 // What a person holds today, as the bank reports it. Equal positions of a bank come as one.
 export type Holding = {
@@ -265,10 +268,13 @@ export type Holding = {
   dueOn: string | null;
   valuedOn: string | null;
   positions: number;
+  // Part of the emergency reserve, so not counted among the investments.
+  reserve: boolean;
 };
 
 // connected: some bank is in the portfolio, even if it has nothing yet.
-export type Portfolio = { connected: boolean; holdings: Holding[] };
+// monthlySpendCents: what the household spends a month, on average, in the last closed months.
+export type Portfolio = { connected: boolean; holdings: Holding[]; monthlySpendCents: number | null };
 
 export type Breakdown = { id: string | null; label: string; cents: number; goalCents?: number | null };
 

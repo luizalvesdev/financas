@@ -55,10 +55,44 @@ function ShareList({ title, shares, total }: { title: string; shares: Share[]; t
   );
 }
 
-function HoldingRow({ holding: h, owner }: { holding: Holding; owner: string | null }) {
+// "cerca de 3 dias" or "cerca de 2,5 meses"
+function coverage(reserve: number, monthly: number): string {
+  const months = reserve / monthly;
+  if (months >= 1) {
+    const text = months.toLocaleString('pt-BR', { maximumFractionDigits: 1 });
+    return `cerca de ${text} ${text === '1' ? 'mês' : 'meses'}`;
+  }
+  const days = Math.round(months * 30);
+  return days < 1 ? 'menos de 1 dia' : `cerca de ${days} ${days === 1 ? 'dia' : 'dias'}`;
+}
+
+function Reserve({ cents, monthly }: { cents: number; monthly: number | null }) {
+  const c = useColors();
+  return (
+    <View style={[styles.reserve, { backgroundColor: c.surface2 }]}>
+      <View style={styles.between}>
+        <Txt size={14} weight={600} style={{ flex: 1 }}>
+          Reserva de emergência
+        </Txt>
+        <Txt size={16} weight={700} numeric>
+          {formatMoney(cents)}
+        </Txt>
+      </View>
+      {Boolean(monthly) && (
+        <Txt size={13} color={c.text2}>
+          {`Cobre ${coverage(cents, monthly ?? 0)} de gasto da casa. Média dos últimos meses fechados: ${formatMoney(monthly ?? 0)} por mês.`}
+        </Txt>
+      )}
+    </View>
+  );
+}
+
+// `total`: what the share of this one is counted over.
+function HoldingRow({ holding: h, owner, total }: { holding: Holding; owner: string | null; total: number }) {
   const c = useColors();
   const gain = h.valueCents !== null && h.investedCents ? h.valueCents - h.investedCents : null;
   const details = [
+    h.reserve ? 'reserva' : total > 0 && h.valueCents ? percentOf(h.valueCents, total) : null,
     h.rate,
     isExchange(h.kind) && h.quantity ? `${h.quantity.toLocaleString('pt-BR')} ${h.quantity === 1 ? 'unidade' : 'unidades'}` : null,
     h.dueOn && `${h.positions > 1 ? 'primeiro vencimento' : 'vence'} em ${formatDate(h.dueOn)}`,
@@ -123,7 +157,10 @@ function Content({ data, lookups }: { data: Portfolio; lookups: Lookups }) {
   const foreign = holdings.some((h) => h.valueCents === null);
   const oldest = holdings.flatMap((h) => h.valuedOn ?? []).sort()[0];
   const nameOf = (id: string) => lookups.members.find((m) => m.id === id)?.name ?? '';
-  const kinds = sharesBy(holdings, (h) => h.kind, (h) => HOLDING_KINDS[h.kind]);
+  const invested = holdings.filter((h) => !h.reserve);
+  const investedTotal = invested.reduce((sum, h) => sum + (h.valueCents ?? 0), 0);
+  const hasReserve = invested.length < holdings.length;
+  const kinds = sharesBy(invested, (h) => h.kind, (h) => HOLDING_KINDS[h.kind]);
   const people = sharesBy(holdings, (h) => h.memberId, (h) => nameOf(h.memberId));
   const shown = open ? holdings : holdings.slice(0, SHORT_LIST);
 
@@ -138,15 +175,22 @@ function Content({ data, lookups }: { data: Portfolio; lookups: Lookups }) {
         </Txt>
       </View>
       {foreign && <Note>O que está em outra moeda aparece na lista, mas não entra no total.</Note>}
+      {hasReserve && <Reserve cents={total - investedTotal} monthly={data.monthlySpendCents} />}
       {total > 0 && (
         <View style={{ flexDirection: desktop ? 'row' : 'column', gap: desktop ? space.xxl : space.lg }}>
-          <ShareList title="Por tipo" shares={kinds} total={total} />
+          {investedTotal > 0 && (
+            <ShareList
+              title={hasReserve ? `Investimentos, fora a reserva: ${formatMoney(investedTotal)}` : 'Por tipo'}
+              shares={kinds}
+              total={investedTotal}
+            />
+          )}
           {people.length > 1 && <ShareList title="Por pessoa" shares={people} total={total} />}
         </View>
       )}
       <View>
         {shown.map((h) => (
-          <HoldingRow key={h.id} holding={h} owner={people.length > 1 ? nameOf(h.memberId) : null} />
+          <HoldingRow key={h.id} holding={h} owner={people.length > 1 ? nameOf(h.memberId) : null} total={investedTotal} />
         ))}
       </View>
       {holdings.length > SHORT_LIST && (
@@ -178,6 +222,7 @@ export function PortfolioCard() {
 }
 
 const styles = StyleSheet.create({
+  reserve: { gap: 4, padding: space.md, borderRadius: 14 },
   between: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: space.sm },
   row: { flexDirection: 'row', alignItems: 'center', gap: space.md, paddingVertical: 12, borderTopWidth: 1 },
 });

@@ -393,9 +393,46 @@ describe('purchases from the bank', () => {
       assert.equal((await api('PATCH', `bank/${id}`, { token: B.token, body: { inPortfolio: false } })).status, 404);
       assert.equal((await api('PATCH', `bank/${id}`, { token: A.token, body: { inPortfolio: false } })).status, 204);
       await sync();
-      assert.deepEqual(await portfolio(), { connected: false, holdings: [] }, 'reading the bank or renewing it does not bring it back');
+      assert.deepEqual(await portfolio(), { connected: false, holdings: [], monthlySpendCents: null }, 'reading the bank or renewing it does not bring it back');
       await api('PATCH', `bank/${id}`, { token: A.token, body: { inPortfolio: true } });
       assert.equal((await portfolio()).holdings.length, 1);
+    });
+
+    test('the fixed income of a bank can be the emergency reserve, measured against the spending', async () => {
+      const [{ id }] = (await api('GET', 'bank', { token: A.token })).data;
+      fake.investments = [
+        cdb(400, { name: 'CDB - BANCO C6 S.A.', code: 'CDBX1' }),
+        cdb(410, { name: 'CDB - BANCO C6 S.A.', code: 'CDBX2' }),
+        cdb(30, { name: 'CDB - NU FINANCEIRA S.A. - SOCIEDADE DE CREDITO' }),
+        { id: randomUUID(), name: 'GARE12', code: 'GARE12', type: 'EQUITY', subtype: 'STOCK', currencyCode: 'BRL', quantity: 1, balance: 0.02 },
+        { id: randomUUID(), name: 'TAEE11', code: 'TAEE11', type: 'EQUITY', subtype: 'STOCK', currencyCode: 'BRL', quantity: 1, balance: 38 },
+      ];
+      await sync();
+      assert.equal((await api('PATCH', `bank/${id}`, { token: A.token, body: {} })).status, 400);
+      assert.equal((await api('PATCH', `bank/${id}`, { token: A.token, body: { holdsReserve: true } })).status, 204);
+      const { categories } = (await api('GET', 'lookups', { token: A.token })).data;
+      const spend = (monthsAgo, amountCents) => {
+        const date = new Date(`${MONTH}-15T12:00:00Z`);
+        date.setUTCMonth(date.getUTCMonth() - monthsAgo);
+        const spentOn = date.toISOString().slice(0, 10);
+        const body = { description: 'Mercado', amountCents, spentOn, categoryId: categories[0].id, paymentMethod: 'pix', accountId: null, memberId: A.member.id, paid: true };
+        return api('POST', 'expenses', { token: A.token, body });
+      };
+      for (const [ago, cents] of [[1, 100000], [2, 300000], [4, 900000]]) assert.equal((await spend(ago, cents)).status, 201);
+      const { holdings, monthlySpendCents } = await portfolio();
+      assert.equal(monthlySpendCents, 200000, 'only the last three closed months, and only those with expenses');
+      assert.deepEqual(
+        holdings.map((h) => [h.name, h.kind, h.valueCents, h.positions, h.reserve]),
+        [
+          ['CDB Banco C6', 'cdi', 81000, 2, true],
+          ['TAEE11', 'acao', 3800, 1, false],
+          ['CDB Nu Financeira', 'cdi', 3000, 1, true],
+          ['GARE12 (direito de subscrição)', 'fii', 2, 1, false],
+        ],
+      );
+      await api('PATCH', `bank/${id}`, { token: A.token, body: { holdsReserve: false } });
+      fake.investments = [cdb(500)];
+      await sync();
     });
 
     test('another bank can use the access already saved', async () => {
@@ -414,7 +451,7 @@ describe('purchases from the bank', () => {
     });
 
     test('another household does not see it', async () => {
-      assert.deepEqual(await portfolio(B.token), { connected: false, holdings: [] });
+      assert.deepEqual(await portfolio(B.token), { connected: false, holdings: [], monthlySpendCents: null });
       assert.equal((await api('GET', 'portfolio')).status, 401);
     });
   });
@@ -458,6 +495,6 @@ describe('purchases from the bank', () => {
     assert.equal((await api('DELETE', `bank/${connectionId}`, { token: B.token })).status, 404);
     assert.equal((await api('DELETE', `bank/${connectionId}`, { token: A.token })).status, 204);
     assert.equal((await api('GET', 'bank', { token: A.token })).data.length, 0);
-    assert.deepEqual((await api('GET', 'portfolio', { token: A.token })).data, { connected: false, holdings: [] });
+    assert.deepEqual((await api('GET', 'portfolio', { token: A.token })).data, { connected: false, holdings: [], monthlySpendCents: 200000 });
   });
 });

@@ -72,7 +72,10 @@ const bankCreate = z
       z.object({ sameAccessAs: uuid }),
     ]),
   );
-const bankUpdate = z.object({ inPortfolio: z.boolean() });
+const bankUpdate = z
+  .object({ inPortfolio: z.boolean(), holdsReserve: z.boolean() })
+  .partial()
+  .refine((changes) => Object.values(changes).some((v) => v !== undefined));
 const bankSync = z.object({ force: z.boolean().default(false) });
 const recurringKind = z.enum(['expense', 'income', 'investment']);
 const recurringUpdate = z.object({ amountCents: cents.optional(), startsOn: month.optional(), active: z.boolean().optional() });

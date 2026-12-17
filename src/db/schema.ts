@@ -281,6 +281,8 @@ export const bankConnections = pgTable(
     holdsReserve: boolean('holds_reserve').notNull().default(false),
     // Last time the bank itself was read by Pluggy.
     bankReadAt: timestamp('bank_read_at', { withTimezone: true }),
+    // The bankReadAt whose movements are already stored: asking again before the bank is read brings nothing.
+    movedReadAt: timestamp('moved_read_at', { withTimezone: true }),
     syncedAt: timestamp('synced_at', { withTimezone: true }),
     attemptedAt: timestamp('attempted_at', { withTimezone: true }),
     // What was read so far, while a read is going on. Each request does one step of it.

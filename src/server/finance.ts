@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, notInArray, or, sql } from 'drizzle-orm';
 import { StatusError } from 'expo-server';
 
 import {
@@ -19,6 +19,7 @@ import {
 } from '@/db/schema';
 import { billingMonth } from '@/shared/billing';
 import { addMonths, dateInMonth, monthEnd, monthOf, monthStart, today } from '@/shared/dates';
+import { FIXED_INCOME } from '@/shared/types';
 import type {
   Breakdown,
   Dashboard,
@@ -902,7 +903,8 @@ export async function listInvestments(hid: string, month: string): Promise<Inves
       .where(
         and(
           eq(movements.householdId, hid),
-          eq(bankConnections.inPortfolio, true),
+          // Outside the portfolio, fixed income is money put aside.
+          or(eq(bankConnections.inPortfolio, true), notInArray(movements.kind, FIXED_INCOME)),
           gte(movements.movedOn, monthStart(month)),
           lte(movements.movedOn, monthEnd(month)),
         ),

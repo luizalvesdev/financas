@@ -238,12 +238,12 @@ async function readPage<T>(get: Get, path: string, { query, page }: Part) {
 }
 
 // Does the next step of a read, or the first one. It is over when nothing is left in `todo`.
-// `movementsFrom` is null when the movements of the investments are not wanted.
+// `movementsWanted.knownAt` is the state of the bank whose movements are already stored, in milliseconds.
 export async function readMore(
   access: PluggyAccess,
   reading: BankReading | null,
   from: string,
-  movementsFrom: string | null,
+  movementsWanted: { from: string; knownAt: number | null },
 ): Promise<BankReading> {
   const get = await open(access);
   let calls = CALLS_PER_STEP;
@@ -262,12 +262,15 @@ export async function readMore(
       holdings: [],
       movements: [],
       moved: [],
+      partial: false,
     };
   }
   const purchases = new Map(now.purchases.map((p) => [p.key, p]));
   let { holdings } = now;
   const movements = [...now.movements];
   const moved = [...now.moved];
+  let { partial } = now;
+  const isNews = !now.readAt || Date.parse(now.readAt) !== movementsWanted.knownAt;
   const todo = [...now.todo];
   for (; todo.length && calls > 0; calls--) {
     const part = todo[0];
@@ -290,6 +293,7 @@ export async function readMore(
       } catch (error) {
         // Left as it was in the last read.
         console.error('Movements not read', error);
+        partial = true;
         todo.shift();
       }
       continue;
@@ -299,17 +303,18 @@ export async function readMore(
       holdings = [...(holdings ?? []), ...results.map(readHolding).filter((h) => h !== null)];
       todo.splice(0, 1, ...next.map((n) => ({ account, ...n })));
       // Also those already sold, since money was put in them.
-      const room = movementsFrom ? MAX_INVESTMENTS - todo.filter((t) => t.investment).length - moved.length : 0;
+      const room = isNews ? MAX_INVESTMENTS - todo.filter((t) => t.investment).length - moved.length : 0;
       for (const i of results.slice(0, Math.max(room, 0))) {
         const about = { id: i.id, kind: kindOf(i), name: nameOf(i), code: i.code?.trim() || null };
-        todo.push({ account, investment: about, query: `?dateFrom=${movementsFrom}`, page: 0 });
+        todo.push({ account, investment: about, query: `?dateFrom=${movementsWanted.from}`, page: 0 });
       }
     } catch (error) {
       // The purchases must arrive even if this part fails.
       console.error('Investments not read', error);
       holdings = null;
+      partial = true;
       todo.shift();
     }
   }
-  return { ...now, todo, purchases: [...purchases.values()], holdings, movements, moved };
+  return { ...now, todo, purchases: [...purchases.values()], holdings, movements, moved, partial };
 }

@@ -258,6 +258,8 @@ export type BankReading = {
   movements: BankMovement[];
   // Investments whose movements were read to the end.
   moved: string[];
+  // Some movements were not read, so they are asked for again next time.
+  partial: boolean;
 };
 
 export const HOLDING_KINDS = {
@@ -273,7 +275,8 @@ export const HOLDING_KINDS = {
   outro: 'Outros',
 } as const;
 export type HoldingKind = keyof typeof HOLDING_KINDS;
-export const isFixedIncome = (kind: HoldingKind) => kind === 'cdi' || kind === 'inflacao' || kind === 'prefixado' || kind === 'renda_fixa';
+export const FIXED_INCOME: HoldingKind[] = ['cdi', 'inflacao', 'prefixado', 'renda_fixa'];
+export const isFixedIncome = (kind: HoldingKind) => FIXED_INCOME.includes(kind);
 
 // What a person holds today, as the bank reports it. Equal positions of a bank come as one.
 export type Holding = {

@@ -99,11 +99,11 @@ function Content({ data, lookups }: { data: Portfolio; lookups: Lookups }) {
   if (!data.connected) {
     return (
       <Txt size={14} color={c.text2}>
-        Conecte o seu banco em{' '}
+        Conecte em{' '}
         <Link href="/settings" style={{ color: c.primaryText, fontWeight: '700' }}>
           Ajustes
         </Link>{' '}
-        para ver aqui o que você tem investido.
+        o banco ou a corretora onde você investe, para ver aqui a sua carteira.
       </Txt>
     );
   }

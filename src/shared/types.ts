@@ -181,6 +181,7 @@ export type BankConnection = {
   id: string;
   name: string;
   accountId: string | null;
+  inPortfolio: boolean;
   bankReadAt: string | null;
   syncedAt: string | null;
   error: string | null;
@@ -224,6 +225,7 @@ export type Holding = {
   positions: number;
 };
 
+// connected: some bank is in the portfolio, even if it has nothing yet.
 export type Portfolio = { connected: boolean; holdings: Holding[] };
 
 export type Breakdown = { id: string | null; label: string; cents: number; goalCents?: number | null };

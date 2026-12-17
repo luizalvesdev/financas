@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import { useConfirm } from '@/components/confirm';
-import { Button, Card, Chips, ErrorNote, Field, IconButton, Note, Tag, Txt } from '@/components/ui';
+import { Button, Card, Chips, ErrorNote, Field, IconButton, Note, SwitchRow, Tag, Txt } from '@/components/ui';
 import { api } from '@/lib/api';
 import { useAppData, useRemote } from '@/lib/data';
 import { space, useColors } from '@/lib/theme';
@@ -24,6 +24,13 @@ const STEPS = [
   'Em Conexões na API, espere “Disponível na API” e copie o itemId que aparece abaixo do banco.',
 ];
 
+// For someone who already has a Pluggy access saved here, since its secret cannot be seen again.
+const MORE_STEPS = [
+  'Em meu.pluggy.ai, conecte também esse banco.',
+  'Abra Acesso via API e inclua esse banco no acesso que você já criou.',
+  'Em Conexões na API, espere “Disponível na API” e copie o itemId que aparece abaixo dele.',
+];
+
 const STATUS: Record<CaptureStatus, { label: string; tone: 'ok' | 'warn' | undefined }> = {
   lancado: { label: 'lançado', tone: 'ok' },
   revisar: { label: 'para conferir', tone: 'warn' },
@@ -35,9 +42,22 @@ function when(iso: string): string {
   return new Intl.DateTimeFormat('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }).format(new Date(iso));
 }
 
-function ConnectForm({ lookups, onDone, onCancel }: { lookups: Lookups; onDone: () => void; onCancel: () => void }) {
+function ConnectForm({
+  lookups,
+  banks,
+  onDone,
+  onCancel,
+}: {
+  lookups: Lookups;
+  banks: BankConnection[];
+  onDone: () => void;
+  onCancel: () => void;
+}) {
   const c = useColors();
-  const [name, setName] = useState('Nubank');
+  const saved = banks.find((b) => !b.error);
+  const [reuse, setReuse] = useState(Boolean(saved));
+  const sameAccessAs = reuse ? saved?.id : undefined;
+  const [name, setName] = useState(banks.length ? '' : 'Nubank');
   const [accountId, setAccountId] = useState<string | null>(null);
   const [start, setStart] = useState<Start>('today');
   const [clientId, setClientId] = useState('');
@@ -48,7 +68,15 @@ function ConnectForm({ lookups, onDone, onCancel }: { lookups: Lookups; onDone: 
   const code = { autoCapitalize: 'none', autoCorrect: false, autoComplete: 'off' } as const;
   return (
     <View style={{ gap: space.md }}>
-      {STEPS.map((step, i) => (
+      {saved && (
+        <SwitchRow
+          label="Usar o acesso do Pluggy já salvo"
+          hint="Desligue para colar um Client ID e um Client Secret novos"
+          value={reuse}
+          onChange={setReuse}
+        />
+      )}
+      {(sameAccessAs ? MORE_STEPS : STEPS).map((step, i) => (
         <View key={step} style={{ flexDirection: 'row', gap: space.sm }}>
           <Txt size={14} weight={700} color={c.primaryText}>
             {i + 1}.
@@ -58,8 +86,12 @@ function ConnectForm({ lookups, onDone, onCancel }: { lookups: Lookups; onDone: 
           </Txt>
         </View>
       ))}
-      <Field label="Client ID" value={clientId} onChangeText={setClientId} {...code} />
-      <Field label="Client Secret" value={clientSecret} onChangeText={setClientSecret} {...code} secureTextEntry autoComplete="new-password" />
+      {!sameAccessAs && (
+        <>
+          <Field label="Client ID" value={clientId} onChangeText={setClientId} {...code} />
+          <Field label="Client Secret" value={clientSecret} onChangeText={setClientSecret} {...code} secureTextEntry autoComplete="new-password" />
+        </>
+      )}
       <Field label="Item ID" value={itemId} onChangeText={setItemId} {...code} />
       <Field label="Nome" value={name} onChangeText={setName} placeholder="Ex.: Nubank" />
       <Chips
@@ -80,18 +112,18 @@ function ConnectForm({ lookups, onDone, onCancel }: { lookups: Lookups; onDone: 
           <Button
             title="Conectar"
             loading={loading}
-            disabled={!name.trim() || !clientId.trim() || !clientSecret.trim() || !itemId.trim()}
+            disabled={!name.trim() || !itemId.trim() || (!sameAccessAs && (!clientId.trim() || !clientSecret.trim()))}
             full
             onPress={async () => {
               setLoading(true);
               setError(null);
               try {
                 const startsOn = start === 'month' ? monthStart(monthOf(today())) : today();
-                await api('/bank', { method: 'POST', body: { name, accountId, clientId, clientSecret, itemId, startsOn } });
+                await api('/bank', { method: 'POST', body: { name, accountId, itemId, startsOn, ...(sameAccessAs ? { sameAccessAs } : { clientId, clientSecret }) } });
                 onDone();
               } catch (e) {
                 const message = e instanceof Error ? e.message : 'Erro ao conectar';
-                setError(message === 'Dados inválidos' ? 'Confira o Client ID, o Client Secret e o Item ID.' : message);
+                setError(message === 'Dados inválidos' ? sameAccessAs ? 'Confira o Item ID.' : 'Confira o Client ID, o Client Secret e o Item ID.' : message);
                 setLoading(false);
               }
             }}
@@ -132,6 +164,16 @@ export function BankCard({ lookups }: { lookups: Lookups }) {
     setBusy(false);
   };
 
+  const setInPortfolio = async (bank: BankConnection, inPortfolio: boolean) => {
+    setActionError(null);
+    try {
+      await api(`/bank/${bank.id}`, { method: 'PATCH', body: { inPortfolio } });
+      changed();
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : 'Erro ao salvar');
+    }
+  };
+
   const remove = async (bank: BankConnection) => {
     const ok = await ask({ title: 'Desconectar?', message: `As compras de "${bank.name}" deixam de chegar, e os investimentos desse banco saem da carteira. Os gastos que já entraram continuam.`, action: 'Desconectar' });
     if (!ok) return;
@@ -151,7 +193,7 @@ export function BankCard({ lookups }: { lookups: Lookups }) {
       </Txt>
       <Txt size={13} color={c.text2}>
         As compras no cartão chegam sozinhas pelo Open Finance (Pluggy), uma vez por dia. A IA escolhe a categoria, e o que ficar em dúvida aparece em
-        Lançamentos para você conferir. O que você tem investido nesse banco aparece em Investimentos, para toda a casa.
+        Lançamentos para você conferir. O que você tem investido aparece em Investimentos, para toda a casa.
       </Txt>
       {banks?.map((bank) => (
         <View key={bank.id} style={{ gap: space.sm }}>
@@ -172,6 +214,12 @@ export function BankCard({ lookups }: { lookups: Lookups }) {
             </View>
             <IconButton icon="trash-outline" label={`Desconectar ${bank.name}`} onPress={() => remove(bank)} size={40} />
           </View>
+          <SwitchRow
+            label="Mostrar na carteira"
+            hint="Desligue se o que está lá é só dinheiro guardado"
+            value={bank.inPortfolio}
+            onChange={(on) => void setInPortfolio(bank, on)}
+          />
           <ErrorNote>{bank.error}</ErrorNote>
         </View>
       ))}
@@ -180,6 +228,7 @@ export function BankCard({ lookups }: { lookups: Lookups }) {
       {adding ? (
         <ConnectForm
           lookups={lookups}
+          banks={banks ?? []}
           onCancel={() => setAdding(false)}
           onDone={() => {
             setAdding(false);

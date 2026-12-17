@@ -39,6 +39,7 @@ async function signUp(label) {
 }
 
 const access = { clientId: randomUUID(), clientSecret: `pluggy_sk_${RUN}`, itemId: randomUUID() };
+const otherItem = randomUUID();
 const card = randomUUID();
 const checking = randomUUID();
 const fake = { secretExpired: false, status: 'UPDATED', down: false, transactions: [], investments: [], investmentsPageSize: 500, investmentsDown: false, pageSize: 500, reads: 0 };
@@ -57,8 +58,8 @@ const pluggy = createServer(async (req, res) => {
   }
   if (req.headers['x-api-key'] !== 'key') return reply(403, {});
   if (url.pathname.startsWith('/items/')) {
-    if (!url.pathname.endsWith(access.itemId)) return reply(404, { codeDescription: 'ITEM_NOT_FOUND' });
-    return reply(200, { id: access.itemId, status: fake.status, lastUpdatedAt: new Date().toISOString() });
+    if (![access.itemId, otherItem].some((id) => url.pathname.endsWith(id))) return reply(404, { codeDescription: 'ITEM_NOT_FOUND' });
+    return reply(200, { id: url.pathname.slice(7), status: fake.status, lastUpdatedAt: new Date().toISOString() });
   }
   if (url.pathname === '/accounts') {
     return reply(200, { results: [{ id: card, type: 'CREDIT', number: '1234' }, { id: checking, type: 'BANK', number: '0001/12345-0' }] });
@@ -357,6 +358,31 @@ describe('purchases from the bank', () => {
       assert.equal(result.entered + result.review, 1);
       assert.equal(result.holdings, false);
       assert.deepEqual((await portfolio()).holdings.map((h) => h.valueCents), [50000]);
+    });
+
+    test('a bank used only for savings can be left out of the portfolio', async () => {
+      const [{ id }] = (await api('GET', 'bank', { token: A.token })).data;
+      assert.equal((await api('PATCH', `bank/${id}`, { token: B.token, body: { inPortfolio: false } })).status, 404);
+      assert.equal((await api('PATCH', `bank/${id}`, { token: A.token, body: { inPortfolio: false } })).status, 204);
+      await sync();
+      assert.deepEqual(await portfolio(), { connected: false, holdings: [] }, 'reading the bank or renewing it does not bring it back');
+      await api('PATCH', `bank/${id}`, { token: A.token, body: { inPortfolio: true } });
+      assert.equal((await portfolio()).holdings.length, 1);
+    });
+
+    test('another bank can use the access already saved', async () => {
+      const [{ id }] = (await api('GET', 'bank', { token: A.token })).data;
+      const other = { name: 'C6', accountId: null, itemId: otherItem, startsOn: TODAY, sameAccessAs: id };
+      assert.equal((await api('POST', 'bank', { token: B.token, body: other })).status, 404, 'only the owner can use it');
+      assert.equal((await api('POST', 'bank', { token: A.token, body: { ...other, sameAccessAs: undefined } })).status, 400);
+      const created = await api('POST', 'bank', { token: A.token, body: other });
+      assert.equal(created.status, 201, created.text);
+      assert.ok(!created.text.includes(access.clientSecret));
+      const result = await api('POST', 'bank/sync', { token: A.token, body: {} });
+      assert.deepEqual(result.data.problems, []);
+      assert.deepEqual((await portfolio()).holdings.map((h) => h.bank).sort(), ['C6', 'Nubank']);
+      assert.equal((await api('DELETE', `bank/${created.data.id}`, { token: A.token })).status, 204);
+      assert.deepEqual((await portfolio()).holdings.map((h) => h.bank), ['Nubank']);
     });
 
     test('another household does not see it', async () => {

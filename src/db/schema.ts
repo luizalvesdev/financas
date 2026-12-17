@@ -275,6 +275,8 @@ export const bankConnections = pgTable(
     clientSecret: text('client_secret').notNull(),
     // Purchases before this day are left out, since they were already entered by hand.
     startsOn: day('starts_on').notNull(),
+    // Off when what is kept there is savings, not investments.
+    inPortfolio: boolean('in_portfolio').notNull().default(true),
     // Last time the bank itself was read by Pluggy.
     bankReadAt: timestamp('bank_read_at', { withTimezone: true }),
     syncedAt: timestamp('synced_at', { withTimezone: true }),

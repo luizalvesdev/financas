@@ -92,6 +92,13 @@
       "when": 1797533684454,
       "tag": "0012_holdings",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1797536520730,
+      "tag": "0013_bank_in_portfolio",
+      "breakpoints": true
     }
   ]
 }

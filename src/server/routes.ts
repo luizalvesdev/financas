@@ -58,14 +58,21 @@ const accountCreate = z.object({
 const accountUpdate = z
   .object({ closingDay: closingDay.optional(), cardEndings: cardEndings.optional() })
   .refine((v) => v.closingDay !== undefined || v.cardEndings !== undefined, 'Nada para alterar');
-const bankCreate = z.object({
-  name: z.string().trim().min(1).max(60),
-  accountId: uuid.nullable(),
-  clientId: z.string().trim().pipe(uuid),
-  clientSecret: z.string().trim().min(10).max(200),
-  itemId: z.string().trim().pipe(uuid),
-  startsOn: isoDate,
-});
+const bankCreate = z
+  .object({
+    name: z.string().trim().min(1).max(60),
+    accountId: uuid.nullable(),
+    itemId: z.string().trim().pipe(uuid),
+    startsOn: isoDate,
+  })
+  .and(
+    z.union([
+      z.object({ clientId: z.string().trim().pipe(uuid), clientSecret: z.string().trim().min(10).max(200) }),
+      // Another bank of the same person, whose Pluggy access also covers this one.
+      z.object({ sameAccessAs: uuid }),
+    ]),
+  );
+const bankUpdate = z.object({ inPortfolio: z.boolean() });
 const bankSync = z.object({ force: z.boolean().default(false) });
 const recurringKind = z.enum(['expense', 'income', 'investment']);
 const recurringUpdate = z.object({ amountCents: cents.optional(), startsOn: month.optional(), active: z.boolean().optional() });
@@ -173,6 +180,15 @@ const routes: Route[] = [
     handler: async (request) => {
       const me = await requireMember(request);
       return json(await bank.sync(me, (await body(request, bankSync)).force));
+    },
+  },
+  {
+    method: 'PATCH',
+    pattern: new RegExp(`^bank/${ID}$`),
+    handler: async (request, [id]) => {
+      const me = await requireMember(request);
+      await bank.updateConnection(me, uuid.parse(id), await body(request, bankUpdate));
+      return ok();
     },
   },
   {

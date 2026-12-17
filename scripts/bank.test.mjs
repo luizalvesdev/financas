@@ -42,7 +42,7 @@ const access = { clientId: randomUUID(), clientSecret: `pluggy_sk_${RUN}`, itemI
 const otherItem = randomUUID();
 const card = randomUUID();
 const checking = randomUUID();
-const fake = { secretExpired: false, status: 'UPDATED', down: false, transactions: [], investments: [], investmentsPageSize: 500, investmentsDown: false, pageSize: 500, reads: 0, calls: 0 };
+const fake = { secretExpired: false, status: 'UPDATED', down: false, transactions: [], investments: [], investmentsPageSize: 500, investmentsDown: false, movements: {}, pageSize: 500, reads: 0, calls: 0 };
 
 const pluggy = createServer(async (req, res) => {
   fake.calls++;
@@ -85,6 +85,11 @@ const pluggy = createServer(async (req, res) => {
       results: fake.investments.slice(start, end),
       next: end < fake.investments.length ? `?itemId=${access.itemId}&after=${end}` : null,
     });
+  }
+  const movements = url.pathname.match(/^\/v2\/investments\/(.+)\/transactions$/);
+  if (movements) {
+    const from = url.searchParams.get('dateFrom');
+    return reply(200, { results: (fake.movements[movements[1]] ?? []).filter((m) => m.date.slice(0, 10) >= from), next: null });
   }
   return reply(404, {});
 });
@@ -431,6 +436,32 @@ describe('purchases from the bank', () => {
         ],
       );
       await api('PATCH', `bank/${id}`, { token: A.token, body: { holdsReserve: false } });
+      fake.investments = [cdb(500)];
+      await sync();
+    });
+
+    test('what was put in and taken out is read once, and kept after the investment is gone', async () => {
+      const fund = { id: randomUUID(), name: 'MXRF11', code: 'MXRF11', type: 'EQUITY', subtype: 'REAL_ESTATE_FUND', currencyCode: 'BRL', quantity: 4, balance: 40 };
+      const sold = cdb(300, { name: 'CDB vendido', status: 'TOTAL_WITHDRAWAL' });
+      fake.investments = [fund, sold];
+      const move = (type, amount, extra = {}) => ({ id: randomUUID(), type, amount, netAmount: null, quantity: 2, date: `${TODAY}T03:00:00.000Z`, ...extra });
+      fake.movements = {
+        [fund.id]: [move('BUY', 20), move('BUY', 20), move('INTEREST', 1.5), move('BUY', 99, { date: '2020-01-10T03:00:00.000Z' })],
+        [sold.id]: [move('BUY', 300, { netAmount: 301 }), move('SELL', 310)],
+      };
+      const seen = async (token = A.token) =>
+        (await api('GET', `investments?month=${MONTH}`, { token })).data.movements.map((m) => `${m.name} ${m.type} ${m.amountCents} ${m.movedOn === TODAY}`).sort();
+      const all = ['CDB vendido BUY 30100 true', 'CDB vendido SELL 31000 true', 'MXRF11 BUY 2000 true', 'MXRF11 BUY 2000 true', 'MXRF11 INTEREST 150 true'];
+      await sync();
+      assert.deepEqual(await seen(), all);
+      await sync();
+      assert.deepEqual(await seen(), all, 'a second read repeats nothing');
+      fake.investments = [{ ...fund, id: randomUUID() }];
+      fake.movements = { [fake.investments[0].id]: fake.movements[fund.id] };
+      await sync();
+      assert.deepEqual(await seen(), all, 'a sold investment leaves the list, and one can come back under another id');
+      assert.deepEqual(await seen(B.token), []);
+      fake.movements = {};
       fake.investments = [cdb(500)];
       await sync();
     });

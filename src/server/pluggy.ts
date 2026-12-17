@@ -1,9 +1,11 @@
 import { TIME_ZONE } from '@/shared/dates';
-import type { BankAccount, BankHolding, BankPurchase, BankReading, HoldingKind } from '@/shared/types';
+import type { BankAccount, BankHolding, BankMovement, BankPurchase, BankReading, HoldingKind } from '@/shared/types';
 
 const MAX_PAGES = 10;
 // Calls to Pluggy in one step of a read, besides the one that opens the access. See the note in bank.ts.
 const CALLS_PER_STEP = 5;
+// Newest first, and each one is a call. Far more than a person holds.
+const MAX_INVESTMENTS = 100;
 
 export type PluggyAccess = { clientId: string; clientSecret: string; itemId: string };
 
@@ -30,6 +32,7 @@ type Transaction = {
 };
 
 type Investment = {
+  id: string;
   name: string;
   code?: string | null;
   type: string;
@@ -182,6 +185,27 @@ function readHolding(i: Investment): BankHolding | null {
   };
 }
 
+type Movement = {
+  type: string;
+  amount?: number | null;
+  netAmount?: number | null;
+  quantity?: number | null;
+  date: string;
+};
+
+type Part = BankReading['todo'][number];
+
+function readMovement(t: Movement, { id, ...investment }: NonNullable<Part['investment']>): BankMovement {
+  return {
+    investmentId: id,
+    type: t.type,
+    ...investment,
+    amountCents: toCents(t.netAmount || t.amount),
+    quantity: t.quantity ?? null,
+    movedOn: dayOf(t.date),
+  };
+}
+
 type Get = <T>(path: string) => Promise<{ status: number; data: T }>;
 
 async function open(access: PluggyAccess): Promise<Get> {
@@ -205,7 +229,7 @@ export async function checkAccess(access: PluggyAccess): Promise<void> {
   if (!accounts.length) throw new BankProblem('Essa conexão do Pluggy ainda não tem nenhuma conta ou cartão.');
 }
 
-async function readPage<T>(get: Get, path: string, { query, page }: BankReading['todo'][number]) {
+async function readPage<T>(get: Get, path: string, { query, page }: Part) {
   if (page >= MAX_PAGES) throw new Error(`Too many pages on Pluggy ${path}`);
   // Each page tells the query of the next.
   const { status, data } = await get<{ results?: T[]; next?: string | null }>(`${path}${query}`);
@@ -214,7 +238,13 @@ async function readPage<T>(get: Get, path: string, { query, page }: BankReading[
 }
 
 // Does the next step of a read, or the first one. It is over when nothing is left in `todo`.
-export async function readMore(access: PluggyAccess, reading: BankReading | null, from: string): Promise<BankReading> {
+// `movementsFrom` is null when the movements of the investments are not wanted.
+export async function readMore(
+  access: PluggyAccess,
+  reading: BankReading | null,
+  from: string,
+  movementsFrom: string | null,
+): Promise<BankReading> {
   const get = await open(access);
   let calls = CALLS_PER_STEP;
   let now = reading;
@@ -230,14 +260,18 @@ export async function readMore(access: PluggyAccess, reading: BankReading | null
       ],
       purchases: [],
       holdings: [],
+      movements: [],
+      moved: [],
     };
   }
   const purchases = new Map(now.purchases.map((p) => [p.key, p]));
   let { holdings } = now;
+  const movements = [...now.movements];
+  const moved = [...now.moved];
   const todo = [...now.todo];
   for (; todo.length && calls > 0; calls--) {
     const part = todo[0];
-    const { account } = part;
+    const { account, investment } = part;
     if (account) {
       const { results, next } = await readPage<Transaction>(get, '/v2/transactions', part);
       for (const transaction of results) {
@@ -247,10 +281,29 @@ export async function readMore(access: PluggyAccess, reading: BankReading | null
       todo.splice(0, 1, ...next.map((n) => ({ account, ...n })));
       continue;
     }
+    if (investment) {
+      try {
+        const { results, next } = await readPage<Movement>(get, `/v2/investments/${investment.id}/transactions`, part);
+        movements.push(...results.map((t) => readMovement(t, investment)));
+        todo.splice(0, 1, ...next.map((n) => ({ account, investment, ...n })));
+        if (!next.length) moved.push(investment.id);
+      } catch (error) {
+        // Left as it was in the last read.
+        console.error('Movements not read', error);
+        todo.shift();
+      }
+      continue;
+    }
     try {
       const { results, next } = await readPage<Investment>(get, '/v2/investments', part);
       holdings = [...(holdings ?? []), ...results.map(readHolding).filter((h) => h !== null)];
       todo.splice(0, 1, ...next.map((n) => ({ account, ...n })));
+      // Also those already sold, since money was put in them.
+      const room = movementsFrom ? MAX_INVESTMENTS - todo.filter((t) => t.investment).length - moved.length : 0;
+      for (const i of results.slice(0, Math.max(room, 0))) {
+        const about = { id: i.id, kind: kindOf(i), name: nameOf(i), code: i.code?.trim() || null };
+        todo.push({ account, investment: about, query: `?dateFrom=${movementsFrom}`, page: 0 });
+      }
     } catch (error) {
       // The purchases must arrive even if this part fails.
       console.error('Investments not read', error);
@@ -258,5 +311,5 @@ export async function readMore(access: PluggyAccess, reading: BankReading | null
       todo.shift();
     }
   }
-  return { ...now, todo, purchases: [...purchases.values()], holdings };
+  return { ...now, todo, purchases: [...purchases.values()], holdings, movements, moved };
 }

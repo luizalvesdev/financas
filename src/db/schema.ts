@@ -127,6 +127,24 @@ export const categoryGoals = pgTable(
   ],
 );
 
+// How much the household wants to invest a month. Each row is valid from its month on, until the next one.
+export const contributionGoals = pgTable(
+  'contribution_goals',
+  {
+    id: id(),
+    householdId: householdId(),
+    startsOn: day('starts_on').notNull(),
+    fixedCents: money('fixed_cents'),
+    variableCents: money('variable_cents'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('contribution_goals_household_month').on(t.householdId, t.startsOn),
+    check('contribution_goals_non_negative', sql`${t.fixedCents} >= 0 and ${t.variableCents} >= 0`),
+    check('contribution_goals_starts_on_first_day', sql`extract(day from ${t.startsOn}) = 1`),
+  ],
+);
+
 export const accounts = pgTable(
   'accounts',
   {

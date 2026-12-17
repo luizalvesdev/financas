@@ -1,10 +1,9 @@
-import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, notInArray, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import { StatusError } from 'expo-server';
 
 import {
   accounts,
   balanceResets,
-  bankConnections,
   categories,
   categoryGoals,
   expenses,
@@ -12,14 +11,12 @@ import {
   installmentPlans,
   investments,
   members,
-  movements,
   recurringExpenses,
   recurringIncomes,
   recurringInvestments,
 } from '@/db/schema';
 import { billingMonth } from '@/shared/billing';
 import { addMonths, dateInMonth, monthEnd, monthOf, monthStart, today } from '@/shared/dates';
-import { FIXED_INCOME } from '@/shared/types';
 import type {
   Breakdown,
   Dashboard,
@@ -42,6 +39,7 @@ import type {
 } from '@/shared/types';
 
 import type { Me } from './auth';
+import { contributionQueries, toContributions } from './contributions';
 import { getDb } from './db';
 import { notFound } from './http';
 
@@ -281,7 +279,19 @@ export async function listMonth(hid: string, month: string): Promise<MonthEntrie
   await ensureRecurring(hid, month);
   const db = getDb();
   const start = monthStart(month);
-  const [expenseRows, incomeRows, investmentRows, expensesBefore, incomesBefore, investmentsBefore, resetRows, investedRows, templates, occurrences] =
+  const [
+    expenseRows,
+    incomeRows,
+    investmentRows,
+    expensesBefore,
+    incomesBefore,
+    investmentsBefore,
+    resetRows,
+    investedRows,
+    templates,
+    occurrences,
+    ...contributed
+  ] =
     await db.batch([
     db
       .select(expenseColumns)
@@ -319,12 +329,16 @@ export async function listMonth(hid: string, month: string): Promise<MonthEntrie
       .from(balanceResets)
       .where(and(eq(balanceResets.householdId, hid), eq(balanceResets.month, start))),
     ...investedTotalQueries(hid, month),
+    ...contributionQueries(hid, month),
   ]);
+  const typed = investmentRows.map(toInvestment);
+  const { carryCents, ...contributions } = toContributions(month, typed, contributed);
   return {
     expenses: expenseRows.map(toExpense),
     incomes: incomeRows.map(toIncome),
-    investments: investmentRows.map(toInvestment),
-    carryOverCents: Number(incomesBefore[0].total) - Number(expensesBefore[0].total) - Number(investmentsBefore[0].total),
+    investments: typed,
+    contributions,
+    carryOverCents: Number(incomesBefore[0].total) - Number(expensesBefore[0].total) - Number(investmentsBefore[0].total) - carryCents,
     balanceReset: resetRows.length > 0,
     investedTotalCents: investedTotal(month, investedRows, templates, occurrences),
   };
@@ -885,31 +899,7 @@ function investedTotal(
 export async function listInvestments(hid: string, month: string): Promise<InvestmentsMonth> {
   await ensureRecurring(hid, month);
   const db = getDb();
-  const [moved, rows, total, templates, occurrences] = await db.batch([
-    db
-      .select({
-        id: movements.id,
-        memberId: bankConnections.memberId,
-        type: movements.type,
-        kind: movements.kind,
-        name: movements.name,
-        code: movements.code,
-        amountCents: movements.amountCents,
-        quantity: movements.quantity,
-        movedOn: movements.movedOn,
-      })
-      .from(movements)
-      .innerJoin(bankConnections, eq(bankConnections.id, movements.connectionId))
-      .where(
-        and(
-          eq(movements.householdId, hid),
-          // Outside the portfolio, fixed income is money put aside.
-          or(eq(bankConnections.inPortfolio, true), notInArray(movements.kind, FIXED_INCOME)),
-          gte(movements.movedOn, monthStart(month)),
-          lte(movements.movedOn, monthEnd(month)),
-        ),
-      )
-      .orderBy(desc(movements.movedOn), asc(movements.name)),
+  const [rows, total, templates, occurrences, ...contributed] = await db.batch([
     selectInvestments()
       .where(
         and(
@@ -921,10 +911,13 @@ export async function listInvestments(hid: string, month: string): Promise<Inves
       )
       .orderBy(desc(investments.investedOn), desc(investments.createdAt)),
     ...investedTotalQueries(hid, month),
+    ...contributionQueries(hid, month),
   ]);
+  const typed = rows.map(toInvestment);
+  const { carryCents: _, ...contributions } = toContributions(month, typed, contributed);
   return {
-    investments: rows.map(toInvestment),
-    movements: moved,
+    investments: typed,
+    contributions,
     monthCents: rows.reduce((sum, r) => sum + r.amountCents, 0),
     totalCents: investedTotal(month, total, templates, occurrences),
   };
@@ -1184,7 +1177,6 @@ export async function dashboard(hid: string, month: string): Promise<Dashboard> 
   const [
     expenseTotals,
     incomeTotals,
-    investmentTotals,
     expensesBefore,
     incomesBefore,
     investmentsBefore,
@@ -1194,6 +1186,7 @@ export async function dashboard(hid: string, month: string): Promise<Dashboard> 
     goalRows,
     categoryRows,
     accountRows,
+    ...contributed
   ] = await db.batch([
     db
       .select({ total, paid: sql<string>`coalesce(sum(${expenses.amountCents}) filter (where ${expenses.paid}), 0)` })
@@ -1203,12 +1196,6 @@ export async function dashboard(hid: string, month: string): Promise<Dashboard> 
       .select({ total: sql<string>`coalesce(sum(${incomes.amountCents}), 0)` })
       .from(incomes)
       .where(and(eq(incomes.householdId, hid), isNull(incomes.deletedAt), gte(incomes.receivedOn, start), lte(incomes.receivedOn, end))),
-    db
-      .select({ total: sql<string>`coalesce(sum(${investments.amountCents}), 0)` })
-      .from(investments)
-      .where(
-        and(eq(investments.householdId, hid), isNull(investments.deletedAt), gte(investments.investedOn, start), lte(investments.investedOn, end)),
-      ),
     ...carryQueries(hid, month),
     db.select({ key: expenses.categoryId, cents: total }).from(expenses).where(inMonth).groupBy(expenses.categoryId),
     db.select({ key: expenses.accountId, cents: total }).from(expenses).where(inMonth).groupBy(expenses.accountId),
@@ -1219,6 +1206,7 @@ export async function dashboard(hid: string, month: string): Promise<Dashboard> 
       .from(categories)
       .where(eq(categories.householdId, hid)),
     db.select({ id: accounts.id, name: accounts.name }).from(accounts).where(eq(accounts.householdId, hid)),
+    ...contributionQueries(hid, month),
   ]);
 
   const goals = toGoalMap(goalRows);
@@ -1227,7 +1215,8 @@ export async function dashboard(hid: string, month: string): Promise<Dashboard> 
   const accountNames = new Map(accountRows.map((r) => [r.id, r.name]));
   const incomesCents = Number(incomeTotals[0].total);
   const expensesCents = Number(expenseTotals[0].total);
-  const investmentsCents = Number(investmentTotals[0].total);
+  const { doneCents: investmentsCents, plannedCents, carryCents } = toContributions(month, [], contributed);
+  const balanceCents = incomesCents - expensesCents - plannedCents;
   const spentByCategory = new Map(byCategory.map((r) => [r.key, Number(r.cents)]));
   const categoryIds = new Set([...spentByCategory.keys(), ...goals.keys()]);
 
@@ -1237,14 +1226,13 @@ export async function dashboard(hid: string, month: string): Promise<Dashboard> 
     expensesCents,
     paidCents: Number(expenseTotals[0].paid),
     investmentsCents,
-    balanceCents: incomesCents - expensesCents - investmentsCents,
+    balanceCents,
     accumulatedCents:
       Number(incomesBefore[0].total) -
       Number(expensesBefore[0].total) -
-      Number(investmentsBefore[0].total) +
-      incomesCents -
-      expensesCents -
-      investmentsCents,
+      Number(investmentsBefore[0].total) -
+      carryCents +
+      balanceCents,
     byCategory: sorted(
       [...categoryIds]
         .filter((id) => spentByCategory.has(id) || !archived.has(id))

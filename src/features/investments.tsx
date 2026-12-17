@@ -1,76 +1,189 @@
-import Ionicons from '@expo/vector-icons/Ionicons';
+import { useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
-import { Button, EmptyState, ErrorNote, MonthSwitcher, Screen, SectionTitle, Skeleton, Stat, Txt } from '@/components/ui';
+import {
+  Button,
+  Card,
+  EmptyState,
+  ErrorNote,
+  MoneyField,
+  MonthSwitcher,
+  Note,
+  ProgressBar,
+  Screen,
+  SectionTitle,
+  Skeleton,
+  Txt,
+} from '@/components/ui';
+import { api } from '@/lib/api';
 import { useAppData, useRemote } from '@/lib/data';
-import { formatDayHeader, formatMoney, formatMonth, formatShortDate } from '@/lib/format';
+import { formatDayHeader, formatMoney } from '@/lib/format';
 import { radius, space, useColors, useIsDesktop } from '@/lib/theme';
-import type { Investment, InvestmentsMonth, Lookups } from '@/shared/types';
+import type { Contribution, ContributionGoal, Contributions, InvestmentsMonth } from '@/shared/types';
 
 import { DesktopPage } from './desktop/shell';
 import { useEntryActions } from './navigation';
 import { PortfolioCard } from './portfolio';
 
-function byDay(items: Investment[]): [string, Investment[]][] {
-  const groups = new Map<string, Investment[]>();
-  for (const item of items) groups.set(item.investedOn, [...(groups.get(item.investedOn) ?? []), item]);
-  return [...groups.entries()].sort(([a], [b]) => b.localeCompare(a));
+function byDay(items: Contribution[]): [string, Contribution[]][] {
+  const groups = new Map<string, Contribution[]>();
+  for (const item of items) groups.set(item.date, [...(groups.get(item.date) ?? []), item]);
+  return [...groups.entries()];
+}
+
+function GoalForm({ goal, onDone }: { goal: ContributionGoal | null; onDone: () => void }) {
+  const { changed } = useAppData();
+  const desktop = useIsDesktop();
+  const [fixed, setFixed] = useState<number | null>(goal?.fixedCents ?? null);
+  const [variable, setVariable] = useState<number | null>(goal?.variableCents ?? null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const save = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      await api('/contribution-goal', { method: 'POST', body: { fixedCents: fixed ?? 0, variableCents: variable ?? 0 } });
+      changed();
+      onDone();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Erro ao salvar');
+      setLoading(false);
+    }
+  };
+  return (
+    <View style={{ gap: space.md }}>
+      <View style={{ flexDirection: desktop ? 'row' : 'column', gap: space.md }}>
+        <View style={desktop && { flex: 1 }}>
+          <MoneyField label="Fixo por mês" cents={fixed} onChange={setFixed} />
+        </View>
+        <View style={desktop && { flex: 1 }}>
+          <MoneyField label="Variável por mês" cents={variable} onChange={setVariable} />
+        </View>
+      </View>
+      <Note>Vale deste mês em diante. Os meses passados ficam com a meta que tinham.</Note>
+      <ErrorNote>{error}</ErrorNote>
+      <View style={{ flexDirection: 'row', gap: space.sm }}>
+        <Button title="Cancelar" variant="outline" size="sm" onPress={onDone} />
+        <Button title={`Salvar meta de ${formatMoney((fixed ?? 0) + (variable ?? 0))}`} size="sm" loading={loading} onPress={() => void save()} />
+      </View>
+    </View>
+  );
+}
+
+function GoalRow({ label, cents, goalCents }: { label: string; cents: number; goalCents: number | null }) {
+  const c = useColors();
+  return (
+    <View style={{ gap: 6 }}>
+      <View style={styles.between}>
+        <Txt size={14} weight={600} style={{ flex: 1 }}>
+          {label}
+        </Txt>
+        <Txt size={14} weight={700} numeric>
+          {formatMoney(cents)}
+        </Txt>
+        {goalCents !== null && (
+          <Txt size={13} color={c.text3} numeric>
+            {`de ${formatMoney(goalCents)}`}
+          </Txt>
+        )}
+      </View>
+      {Boolean(goalCents) && <ProgressBar ratio={cents / (goalCents ?? 1)} tone={cents >= (goalCents ?? 0) ? 'ok' : 'primary'} thin />}
+    </View>
+  );
+}
+
+function MonthCard({ data }: { data: Contributions }) {
+  const c = useColors();
+  const [editing, setEditing] = useState(false);
+  const { goal, items, doneCents } = data;
+  const sumOf = (group: Contribution['group']) => items.filter((i) => i.group === group).reduce((sum, i) => sum + i.amountCents, 0);
+  const typed = sumOf(null);
+  const goalCents = goal && goal.fixedCents + goal.variableCents;
+  const left = (goalCents ?? 0) - doneCents;
+  return (
+    <Card style={{ gap: space.lg }}>
+      <View style={styles.between}>
+        <View style={{ flex: 1 }}>
+          <Txt size={24} weight={800} numeric>
+            {formatMoney(doneCents)}
+          </Txt>
+          <Txt size={13} color={c.text2}>
+            {goalCents === null
+              ? 'Defina quanto você quer investir por mês'
+              : `de ${formatMoney(goalCents)} de meta${left > 0 ? `, faltam ${formatMoney(left)}` : ', meta batida'}`}
+          </Txt>
+        </View>
+        {!editing && <Button title={goal ? 'Mudar meta' : 'Definir meta'} variant="outline" size="sm" onPress={() => setEditing(true)} />}
+      </View>
+      {editing && <GoalForm goal={goal} onDone={() => setEditing(false)} />}
+      {goal && (
+        <>
+          <GoalRow label="Fixo" cents={sumOf('fixo')} goalCents={goal.fixedCents} />
+          <GoalRow label="Variável" cents={sumOf('variavel')} goalCents={goal.variableCents} />
+          {typed !== 0 && <GoalRow label="Lançado à mão" cents={typed} goalCents={null} />}
+        </>
+      )}
+    </Card>
+  );
+}
+
+function Row({ item, first, owner }: { item: Contribution; first: boolean; owner: string }) {
+  const c = useColors();
+  const actions = useEntryActions();
+  const out = item.amountCents < 0;
+  const details = [item.bank ? (out ? 'Resgate ou venda' : 'Compra') : 'Lançado à mão', item.bank, owner];
+  return (
+    <Pressable
+      // What came from the bank is not edited here.
+      disabled={item.bank !== null}
+      onPress={() => actions.editInvestment(item.id)}
+      style={({ pressed }) => [styles.row, !first && { borderTopWidth: 1, borderTopColor: c.line }, pressed && { backgroundColor: c.surface2 }]}>
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <Txt size={15} weight={700} numberOfLines={1}>
+          {item.description}
+        </Txt>
+        <Txt size={13} color={c.text3}>
+          {details.filter(Boolean).join(' · ')}
+        </Txt>
+      </View>
+      <Txt size={16} weight={700} numeric color={out ? c.text2 : undefined}>
+        {formatMoney(item.amountCents)}
+      </Txt>
+    </Pressable>
+  );
 }
 
 function Content() {
   const c = useColors();
   const { lookups, month } = useAppData();
-  const actions = useEntryActions();
   const { data, error } = useRemote<InvestmentsMonth>(`/investments?month=${month}`);
-  const memberName = (l: Lookups, id: string | null) => (id ? (l.members.find((m) => m.id === id)?.name ?? '') : '') || 'Casa';
+  const nameOf = (id: string | null) => lookups?.members.find((m) => m.id === id)?.name ?? 'Casa';
 
+  if (!data || !lookups) return error ? <ErrorNote>{error}</ErrorNote> : <Skeleton height={140} r={18} />;
+  const { items } = data.contributions;
   return (
     <>
-      <View style={styles.stats}>
-        <Stat label="Investido no mês" cents={data?.monthCents ?? 0} icon="trending-up-outline" />
-        <Stat label={`Total investido até ${formatMonth(month).toLowerCase()}`} cents={data?.totalCents ?? 0} icon="wallet-outline" />
-      </View>
+      <MonthCard data={data.contributions} />
       <ErrorNote>{error}</ErrorNote>
-      {!data || !lookups ? (
-        <Skeleton height={140} r={18} />
-      ) : data.investments.length === 0 ? (
-        <EmptyState icon="trending-up" title="Nenhum investimento neste mês" text='Toque em "Novo investimento" para lançar.' />
-      ) : (
-        byDay(data.investments).map(([day, items]) => (
-          <View key={day} style={{ gap: space.sm }}>
-            <Txt size={13} weight={700} color={c.text2} style={{ paddingHorizontal: 4 }}>
-              {formatDayHeader(day)}
-            </Txt>
-            <View style={[styles.group, { backgroundColor: c.surface, borderColor: c.line }]}>
-              {items.map((i, index) => (
-                <Pressable
-                  key={i.id}
-                  onPress={() => actions.editInvestment(i.id)}
-                  style={({ pressed }) => [
-                    styles.row,
-                    index > 0 && { borderTopWidth: 1, borderTopColor: c.line },
-                    pressed && { backgroundColor: c.surface2 },
-                  ]}>
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                      <Txt size={15} weight={700} numberOfLines={1} style={{ flexShrink: 1 }}>
-                        {i.description}
-                      </Txt>
-                      {i.recurringInvestmentId ? <Ionicons name="repeat" size={14} color={c.text3} /> : null}
-                    </View>
-                    <Txt size={13} color={c.text3}>
-                      {[formatShortDate(i.investedOn), memberName(lookups, i.memberId)].join(' · ')}
-                    </Txt>
-                  </View>
-                  <Txt size={16} weight={700} numeric>
-                    {formatMoney(i.amountCents)}
-                  </Txt>
-                </Pressable>
-              ))}
-            </View>
-          </View>
-        ))
+      {items.length === 0 && (
+        <EmptyState
+          icon="trending-up"
+          title="Nenhum aporte neste mês"
+          text="As compras nos bancos conectados chegam sozinhas. O que for de outro lugar, lance em Novo investimento."
+        />
       )}
+      {byDay(items).map(([day, list]) => (
+        <View key={day} style={{ gap: space.sm }}>
+          <Txt size={13} weight={700} color={c.text2} style={{ paddingHorizontal: 4 }}>
+            {formatDayHeader(day)}
+          </Txt>
+          <View style={[styles.group, { backgroundColor: c.surface, borderColor: c.line }]}>
+            {list.map((item, index) => (
+              <Row key={item.id} item={item} first={index === 0} owner={nameOf(item.memberId)} />
+            ))}
+          </View>
+        </View>
+      ))}
     </>
   );
 }
@@ -85,7 +198,7 @@ export function InvestmentsPage() {
       <DesktopPage title="Investimentos">
         <PortfolioCard />
         <SectionTitle right={<Button title="Novo investimento" icon="add" variant="secondary" onPress={() => actions.newInvestment()} />}>
-          Aportes lançados
+          Aportes do mês
         </SectionTitle>
         <Content />
       </DesktopPage>
@@ -94,7 +207,7 @@ export function InvestmentsPage() {
   return (
     <Screen>
       <PortfolioCard />
-      <SectionTitle>Aportes lançados</SectionTitle>
+      <SectionTitle>Aportes do mês</SectionTitle>
       <MonthSwitcher month={month} onShift={shiftMonth} />
       <Button title="Novo investimento" icon="add" onPress={() => actions.newInvestment()} full />
       <Content />
@@ -103,7 +216,7 @@ export function InvestmentsPage() {
 }
 
 const styles = StyleSheet.create({
-  stats: { flexDirection: 'row', flexWrap: 'wrap', gap: space.md },
+  between: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: space.sm },
   group: { borderWidth: 1, borderRadius: radius.lg, overflow: 'hidden' },
   row: { flexDirection: 'row', alignItems: 'center', gap: space.md, minHeight: 64, paddingVertical: 12, paddingHorizontal: 14 },
 });

@@ -11,17 +11,28 @@ const CACHE = 'financas-static';
 const SHELL = '/';
 const NETWORK_TIMEOUT_MS = 5000;
 
+// EAS Hosting answers 429 to bursts of requests, so the install downloads one file at a time and
+// waits before trying again.
+async function download(cache, request) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await cache.add(request);
+    } catch (error) {
+      if (attempt === 4) throw error;
+      await new Promise((resolve) => setTimeout(resolve, attempt * 3000));
+    }
+  }
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
     (async () => {
       const cache = await caches.open(CACHE);
-      await Promise.all(
-        CHUNKS.map(async (url) => {
-          if (!(await cache.match(url))) await cache.add(url);
-        }),
-      );
+      for (const url of CHUNKS) {
+        if (!(await cache.match(url))) await download(cache, url);
+      }
       // Last, so the stored page never points at chunks that failed to download.
-      await cache.add(new Request(SHELL, { cache: 'no-cache' }));
+      await download(cache, new Request(SHELL, { cache: 'no-cache' }));
     })(),
   );
 });

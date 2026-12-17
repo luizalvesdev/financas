@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Platform } from 'react-native';
 
+// Keeps the service worker downloads out of the way of the first load.
+const START_DELAY_MS = 4000;
+
 // Opening the installed web app always loads the latest deploy (scripts/sw.template.js). This covers
 // the app left open in the background: when it comes back, compare its version with the live one.
 export function useAppUpdate(): boolean {
@@ -24,29 +27,33 @@ export function useAppUpdate(): boolean {
       } catch {} // offline: try again the next time the app is opened
     };
 
-    const onVisible = () => {
-      if (document.visibilityState !== 'visible') return;
-      registration?.update().catch(() => {});
-      void check();
-    };
-
-    const start = async () => {
+    // Runs on start and on every return to the app, so a failed registration is tried again.
+    const sync = async () => {
       try {
-        registration = await navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' });
-        registration.addEventListener('updatefound', () => {
-          const worker = registration?.installing;
-          worker?.addEventListener('statechange', () => {
-            if (worker.state === 'installed') void check();
+        if (registration) {
+          await registration.update();
+        } else {
+          registration = await navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' });
+          registration.addEventListener('updatefound', () => {
+            const worker = registration?.installing;
+            worker?.addEventListener('statechange', () => {
+              if (worker.state === 'installed') void check();
+            });
           });
-        });
+        }
       } catch {} // the app works without it, only not offline
       await check();
     };
 
-    void start();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void sync();
+    };
+
+    const timer = setTimeout(() => void sync(), START_DELAY_MS);
     document.addEventListener('visibilitychange', onVisible);
     return () => {
       active = false;
+      clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, []);

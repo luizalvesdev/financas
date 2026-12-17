@@ -461,6 +461,10 @@ describe('purchases from the bank', () => {
       await sync();
       assert.deepEqual(await seen(), all, 'a sold investment leaves the list, and one can come back under another id');
       assert.deepEqual(await seen(B.token), []);
+      const [{ id }] = (await api('GET', 'bank', { token: A.token })).data;
+      await api('PATCH', `bank/${id}`, { token: A.token, body: { inPortfolio: false } });
+      assert.deepEqual(await seen(), all.slice(2), 'outside the portfolio, fixed income is only savings');
+      await api('PATCH', `bank/${id}`, { token: A.token, body: { inPortfolio: true } });
       fake.movements = {};
       fake.investments = [cdb(500)];
       await sync();

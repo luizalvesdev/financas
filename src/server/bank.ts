@@ -316,10 +316,11 @@ async function store(connection: Connection, reading: BankReading, from: string,
       draft,
     };
   });
+  const readAt = reading.readAt ? new Date(reading.readAt) : null;
   await db.batch([
     db
       .update(bankConnections)
-      .set({ error: null, syncedAt: new Date(), bankReadAt: reading.readAt ? new Date(reading.readAt) : null, reading: null })
+      .set({ error: null, syncedAt: new Date(), bankReadAt: readAt, reading: null, ...(!reading.partial && { movedReadAt: readAt }) })
       .where(eq(bankConnections.id, connection.id)),
     ...replaceHoldings(connection, reading.holdings),
     ...replaceMovements(connection, reading, movementsFrom()),
@@ -341,7 +342,7 @@ async function step(connection: Connection): Promise<boolean> {
   }
   const clientSecret = await decrypt(connection.clientSecret, secretContext(connection.memberId, connection.itemId));
   const access = { clientId: connection.clientId, clientSecret, itemId: connection.itemId };
-  const reading = await readMore(access, going, readFrom, connection.inPortfolio ? movementsFrom() : null);
+  const reading = await readMore(access, going, readFrom, { from: movementsFrom(), knownAt: connection.movedReadAt?.getTime() ?? null });
   // With no attempt marked, the next request goes on from here.
   await getDb().update(bankConnections).set({ reading, attemptedAt: null }).where(eq(bankConnections.id, connection.id));
   return false;

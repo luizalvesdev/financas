@@ -1,0 +1,1 @@
+ALTER TABLE "bank_connections" ADD COLUMN "moved_read_at" timestamp with time zone;

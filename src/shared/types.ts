@@ -12,6 +12,7 @@ export type Member = { id: string; name: string; email: string };
 export type Category = {
   id: string;
   name: string;
+  covers: string | null;
   archived: boolean;
   goalCents: number | null;
 };

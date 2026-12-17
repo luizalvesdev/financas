@@ -329,6 +329,7 @@ function MobileCategoryRow({ category, first, actions }: { category: Category; f
   const c = useColors();
   const [open, setOpen] = useState(false);
   const [name, setName] = useState(category.name);
+  const [covers, setCovers] = useState(category.covers ?? '');
   const [goal, setGoal] = useState<number | null>(category.goalCents);
   const [saving, setSaving] = useState(false);
   const month = formatMonth(monthOf(today())).toLowerCase();
@@ -348,6 +349,14 @@ function MobileCategoryRow({ category, first, actions }: { category: Category; f
       {open && (
         <View style={{ padding: 14, paddingTop: 0, gap: space.md }}>
           <Field label="Nome" value={name} onChangeText={setName} />
+          <Field
+            label="O que entra aqui"
+            value={covers}
+            onChangeText={setCovers}
+            placeholder="Ex.: ração, brinquedos, veterinário"
+            maxLength={200}
+            hint="A IA usa isso para escolher a categoria."
+          />
           <View>
             <MoneyField label="Meta mensal" cents={goal} onChange={setGoal} compact />
             <Txt size={13} color={c.text3} style={{ marginTop: 6 }}>
@@ -372,7 +381,7 @@ function MobileCategoryRow({ category, first, actions }: { category: Category; f
                 loading={saving}
                 onPress={async () => {
                   setSaving(true);
-                  if (await actions.updateCategory(category.id, { ...(name.trim() !== category.name && { name }), goalCents: goal ?? 0 })) setOpen(false);
+                  if (await actions.updateCategory(category.id, { ...(name.trim() !== category.name && { name }), covers, goalCents: goal ?? 0 })) setOpen(false);
                   setSaving(false);
                 }}
                 full
@@ -427,7 +436,7 @@ function MobileSettings({ lookups, actions }: { lookups: Lookups; actions: Actio
       <SectionTitle>Categorias e metas</SectionTitle>
       <View style={[styles.group, { backgroundColor: c.surface, borderColor: c.line }]}>
         {lookups.categories.map((cat, i) => (
-          <MobileCategoryRow key={`${cat.id}-${cat.goalCents}-${cat.archived}`} category={cat} first={i === 0} actions={actions} />
+          <MobileCategoryRow key={`${cat.id}-${cat.covers}-${cat.goalCents}-${cat.archived}`} category={cat} first={i === 0} actions={actions} />
         ))}
       </View>
       <NewCategory actions={actions} />
@@ -449,8 +458,9 @@ function MobileSettings({ lookups, actions }: { lookups: Lookups; actions: Actio
 }
 
 const CATEGORY_COLUMNS: Column[] = [
-  { key: 'name', label: 'Nome', flex: 1.3 },
-  { key: 'goal', label: 'Meta mensal', flex: 1.3 },
+  { key: 'name', label: 'Nome', flex: 1 },
+  { key: 'covers', label: 'O que entra aqui', flex: 1.8 },
+  { key: 'goal', label: 'Meta mensal', flex: 1 },
   { key: 'action', label: 'Ação', flex: 0.9, align: 'right' },
 ];
 
@@ -463,9 +473,12 @@ const ACCOUNT_COLUMNS: Column[] = [
 
 function DesktopCategoryRow({ category, actions }: { category: Category; actions: Actions }) {
   const c = useColors();
+  const [covers, setCovers] = useState(category.covers ?? '');
   const [goal, setGoal] = useState<number | null>(category.goalCents);
   const [saving, setSaving] = useState(false);
-  const dirty = (goal ?? 0) !== (category.goalCents ?? 0);
+  const goalChanged = (goal ?? 0) !== (category.goalCents ?? 0);
+  const coversChanged = covers.trim() !== (category.covers ?? '');
+  const dirty = goalChanged || coversChanged;
   return (
     <Row
       columns={CATEGORY_COLUMNS}
@@ -476,6 +489,18 @@ function DesktopCategoryRow({ category, actions }: { category: Category; actions
             {category.name}
             {category.archived ? ' (arquivada)' : ''}
           </Txt>
+        ),
+        covers: (
+          <View style={{ width: '100%' }}>
+            <Field
+              value={covers}
+              onChangeText={setCovers}
+              placeholder="Opcional, para a IA"
+              maxLength={200}
+              accessibilityLabel={`O que entra em ${category.name}`}
+              style={{ minHeight: 44 }}
+            />
+          </View>
         ),
         goal: (
           <View style={{ width: '100%', maxWidth: 200 }}>
@@ -489,7 +514,7 @@ function DesktopCategoryRow({ category, actions }: { category: Category; actions
             loading={saving}
             onPress={async () => {
               setSaving(true);
-              await actions.updateCategory(category.id, { goalCents: goal ?? 0 });
+              await actions.updateCategory(category.id, { ...(coversChanged && { covers }), ...(goalChanged && { goalCents: goal ?? 0 }) });
               setSaving(false);
             }}
           />
@@ -526,7 +551,7 @@ function DesktopSettings({ lookups, actions }: { lookups: Lookups; actions: Acti
           </View>
           <Table columns={CATEGORY_COLUMNS}>
             {lookups.categories.map((cat) => (
-              <DesktopCategoryRow key={`${cat.id}-${cat.goalCents}-${cat.archived}`} category={cat} actions={actions} />
+              <DesktopCategoryRow key={`${cat.id}-${cat.covers}-${cat.goalCents}-${cat.archived}`} category={cat} actions={actions} />
             ))}
           </Table>
           <NewCategory actions={actions} inline />

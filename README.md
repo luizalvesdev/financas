@@ -10,6 +10,7 @@ App de finanças para uma casa (casal ou família), feito com Expo / React Nativ
 - **Cartão de crédito por fatura**: cada cartão tem um dia de fechamento, e a compra entra na fatura do mês certo.
 - **Parcelamentos**: compras parceladas viram um plano, com as parcelas lançadas mês a mês e a opção de quitar antecipado.
 - **Recorrentes**: despesas e receitas fixas ficam em uma seção própria e são lançadas automaticamente.
+- **Categorias**: cada uma pode dizer o que entra nela ("ração, brinquedos, veterinário"), e a IA segue isso ao lançar.
 - **Painel**: resumo do mês, gasto por categoria e metas por categoria.
 - **Múltiplas casas**: cada casa tem seus próprios dados, e novos membros entram por código de convite. Os dados de uma casa nunca aparecem para outra.
 

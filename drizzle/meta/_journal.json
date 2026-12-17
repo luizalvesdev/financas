@@ -78,6 +78,13 @@
       "when": 1797521827578,
       "tag": "0010_bank",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797530960252,
+      "tag": "0011_category_covers",
+      "breakpoints": true
     }
   ]
 }

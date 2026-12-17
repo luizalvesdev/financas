@@ -46,6 +46,7 @@ const settleSchema = z.object({ lastNumber: z.number().int().min(1) });
 const categoryCreate = z.object({ name: z.string().trim().min(1).max(60), goalCents });
 const categoryUpdate = z.object({
   name: z.string().trim().min(1).max(60).optional(),
+  covers: z.string().trim().max(200).optional(),
   archived: z.boolean().optional(),
   goalCents: goalCents.optional(),
 });

@@ -133,7 +133,7 @@ export function BankCard({ lookups }: { lookups: Lookups }) {
   };
 
   const remove = async (bank: BankConnection) => {
-    const ok = await ask({ title: 'Desconectar?', message: `As compras de "${bank.name}" deixam de chegar. O que já entrou continua.`, action: 'Desconectar' });
+    const ok = await ask({ title: 'Desconectar?', message: `As compras de "${bank.name}" deixam de chegar, e os investimentos desse banco saem da carteira. Os gastos que já entraram continuam.`, action: 'Desconectar' });
     if (!ok) return;
     setActionError(null);
     try {
@@ -151,7 +151,7 @@ export function BankCard({ lookups }: { lookups: Lookups }) {
       </Txt>
       <Txt size={13} color={c.text2}>
         As compras no cartão chegam sozinhas pelo Open Finance (Pluggy), uma vez por dia. A IA escolhe a categoria, e o que ficar em dúvida aparece em
-        Lançamentos para você conferir.
+        Lançamentos para você conferir. O que você tem investido nesse banco aparece em Investimentos, para toda a casa.
       </Txt>
       {banks?.map((bank) => (
         <View key={bank.id} style={{ gap: space.sm }}>

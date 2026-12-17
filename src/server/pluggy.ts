@@ -1,4 +1,5 @@
 import { TIME_ZONE } from '@/shared/dates';
+import type { HoldingKind } from '@/shared/types';
 
 const MAX_PAGES = 10;
 
@@ -25,6 +26,38 @@ type Transaction = {
     transactionDateTime?: string | null;
     cardNumber?: string | null;
   } | null;
+};
+
+type Investment = {
+  name: string;
+  code?: string | null;
+  type: string;
+  subtype?: string | null;
+  currencyCode?: string | null;
+  balance?: number | null;
+  amount?: number | null;
+  amountOriginal?: number | null;
+  quantity?: number | null;
+  rate?: number | null;
+  rateType?: string | null;
+  fixedAnnualRate?: number | null;
+  issuer?: string | null;
+  dueDate?: string | null;
+  date?: string | null;
+  status?: string | null;
+};
+
+export type BankHolding = {
+  kind: HoldingKind;
+  name: string;
+  code: string | null;
+  issuer: string | null;
+  rate: string | null;
+  quantity: number | null;
+  valueCents: number | null;
+  investedCents: number | null;
+  dueOn: string | null;
+  valuedOn: string | null;
 };
 
 export type BankPurchase = {
@@ -106,9 +139,74 @@ function readPurchase(t: Transaction, account: Account): BankPurchase | null {
   };
 }
 
+const EXCHANGE: Record<string, HoldingKind> = { REAL_ESTATE_FUND: 'fii', ETF: 'etf', ETF_FUND: 'etf', STOCK: 'acao', BDR: 'acao' };
+
+function kindOf(i: Investment): HoldingKind {
+  const known = EXCHANGE[i.subtype ?? ''];
+  if (known) return known;
+  if (i.type === 'ETF') return 'etf';
+  if (i.type === 'MUTUAL_FUND') return 'fundo';
+  if (i.type === 'SECURITY') return 'previdencia';
+  if (i.type !== 'FIXED_INCOME') return 'outro';
+  // The index is not always filled in for treasury bonds, but their names carry it.
+  const index = i.rateType?.toUpperCase() ?? '';
+  if (index === 'CDI' || index === 'SELIC' || (!index && /selic/i.test(i.name))) return 'cdi';
+  if (/^IGP|^IPC/.test(index) || (!index && /ipca|igp-?m|renda\+|educa\+/i.test(i.name))) return 'inflacao';
+  if (!index && (i.fixedAnnualRate || /prefixado/i.test(i.name))) return 'prefixado';
+  return 'renda_fixa';
+}
+
+const percent = (n: number) => `${n.toLocaleString('pt-BR', { maximumFractionDigits: 2 })}%`;
+
+// "110% do CDI", "IPCA + 6,2% ao ano", "12,5% ao ano"
+function rateOf(i: Investment): string | null {
+  const extra = i.fixedAnnualRate ? `${percent(i.fixedAnnualRate)} ao ano` : null;
+  if (!i.rateType) return extra;
+  const index = i.rateType.toUpperCase() === 'SELIC' ? 'Selic' : i.rateType;
+  // "100% of X plus something" reads better as just "X plus something".
+  const whole = !i.rate || (i.rate === 100 && extra);
+  const base = whole ? index : `${percent(i.rate ?? 0)} ${index === 'Selic' ? 'da' : 'do'} ${index}`;
+  return extra ? `${base} + ${extra}` : base;
+}
+
+const toCents = (reais: number | null | undefined) => (reais || reais === 0 ? Math.round(reais * 100) : null);
+
+function readHolding(i: Investment): BankHolding | null {
+  // The balance is after taxes, the amount is before.
+  const value = i.balance ?? i.amount ?? 0;
+  if (i.status === 'TOTAL_WITHDRAWAL' || value <= 0) return null;
+  const real = !i.currencyCode || i.currencyCode === 'BRL';
+  return {
+    kind: kindOf(i),
+    name: i.name.replace(/\s+/g, ' ').trim().slice(0, 200) || 'Sem nome',
+    code: i.code?.trim() || null,
+    issuer: i.issuer?.trim() || null,
+    rate: rateOf(i),
+    quantity: i.quantity ?? null,
+    valueCents: real ? toCents(value) : null,
+    // Elsewhere the bank's idea of the original amount is not reliable enough to show a gain.
+    investedCents: real && i.type === 'FIXED_INCOME' ? toCents(i.amountOriginal || null) : null,
+    dueOn: i.dueDate ? dayOf(i.dueDate) : null,
+    valuedOn: i.date ? dayOf(i.date) : null,
+  };
+}
+
 async function openItem(access: PluggyAccess) {
   const headers = { 'X-API-KEY': await createApiKey(access) };
   const get = <T>(path: string) => call<T>(path, { headers });
+  // Every page of a list. Each one tells the query of the next.
+  const getAll = async <T>(path: string, query: string) => {
+    const all: T[] = [];
+    let next: string | null = query;
+    for (let page = 0; next; page++) {
+      if (page === MAX_PAGES) throw new Error(`Too many pages on Pluggy ${path}`);
+      const { status, data }: { status: number; data: { results?: T[]; next?: string | null } } = await get(`${path}${next}`);
+      if (status !== 200 || !data.results) throw new Error(`Pluggy ${path} answered ${status}`);
+      all.push(...data.results);
+      next = data.next ?? null;
+    }
+    return all;
+  };
   const [item, accounts] = await Promise.all([
     get<Item>(`/items/${access.itemId}`),
     get<{ results?: Account[] }>(`/accounts?itemId=${access.itemId}`),
@@ -119,7 +217,7 @@ async function openItem(access: PluggyAccess) {
     throw new BankProblem('A autorização do banco no Pluggy venceu ou foi cancelada. Entre no Meu Pluggy e autorize de novo.');
   }
   if (accounts.status !== 200 || !accounts.data.results) throw new Error(`Pluggy accounts answered ${accounts.status}`);
-  return { get, accounts: accounts.data.results, readAt: item.data.lastUpdatedAt ? new Date(item.data.lastUpdatedAt) : null };
+  return { getAll, accounts: accounts.data.results, readAt: item.data.lastUpdatedAt ? new Date(item.data.lastUpdatedAt) : null };
 }
 
 export async function checkAccess(access: PluggyAccess): Promise<void> {
@@ -127,21 +225,23 @@ export async function checkAccess(access: PluggyAccess): Promise<void> {
   if (!accounts.length) throw new BankProblem('Essa conexão do Pluggy ainda não tem nenhuma conta ou cartão.');
 }
 
-export async function listPurchases(access: PluggyAccess, from: string): Promise<{ purchases: BankPurchase[]; readAt: Date | null }> {
-  const { get, accounts, readAt } = await openItem(access);
+// `holdings` is null when the bank did not share the investments this time: what was read before stays.
+export async function readBank(
+  access: PluggyAccess,
+  from: string,
+): Promise<{ purchases: BankPurchase[]; holdings: BankHolding[] | null; readAt: Date | null }> {
+  const { getAll, accounts, readAt } = await openItem(access);
   const purchases = new Map<string, BankPurchase>();
   for (const account of accounts) {
-    let query: string | null = `?accountId=${account.id}&dateFrom=${from}`;
-    for (let page = 0; query; page++) {
-      if (page === MAX_PAGES) throw new Error('Too many Pluggy transactions');
-      const { status, data }: { status: number; data: { results?: Transaction[]; next?: string | null } } = await get(`/v2/transactions${query}`);
-      if (status !== 200 || !data.results) throw new Error(`Pluggy transactions answered ${status}`);
-      for (const transaction of data.results) {
-        const purchase = readPurchase(transaction, account);
-        if (purchase) purchases.set(purchase.key, purchase);
-      }
-      query = data.next ?? null;
+    for (const transaction of await getAll<Transaction>('/v2/transactions', `?accountId=${account.id}&dateFrom=${from}`)) {
+      const purchase = readPurchase(transaction, account);
+      if (purchase) purchases.set(purchase.key, purchase);
     }
   }
-  return { purchases: [...purchases.values()], readAt };
+  // The purchases must arrive even if this part fails.
+  const holdings = await getAll<Investment>('/v2/investments', `?itemId=${access.itemId}`).catch((error: unknown) => {
+    console.error('Investments not read', error);
+    return null;
+  });
+  return { purchases: [...purchases.values()], holdings: holdings && holdings.map(readHolding).filter((h) => h !== null), readAt };
 }

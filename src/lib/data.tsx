@@ -34,7 +34,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
   const [bankProblems, setBankProblems] = useState<string[]>([]);
 
   const syncBanks = useCallback(async (force = false) => {
-    const total: BankSync = { entered: 0, review: 0, more: true, problems: [] };
+    const total: BankSync = { entered: 0, review: 0, more: true, holdings: false, problems: [] };
     try {
       for (let round = 0; total.more && round < MAX_SYNC_ROUNDS; round++) {
         const result = await api<BankSync>('/bank/sync', { method: 'POST', body: { force: force && round === 0 } });
@@ -43,7 +43,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
         total.more = result.more;
         total.problems = result.problems;
         setBankProblems(result.problems);
-        if (result.entered + result.review > 0) setVersion((v) => v + 1);
+        if (result.entered + result.review > 0 || result.holdings) setVersion((v) => v + 1);
       }
       return total;
     } catch {

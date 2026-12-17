@@ -7,6 +7,7 @@ App de finanças para uma casa (casal ou família), feito com Expo / React Nativ
 - **Lançamentos**: despesas e receitas por mês, com categoria, conta ou cartão, forma de pagamento (pix, débito, crédito, dinheiro) e quem gastou.
 - **Lançamento por IA**: o usuário escreve uma frase como "gastei 10 reais hoje num salgado" e o app monta o lançamento. Usa Claude Haiku pela API da Anthropic ou pelo Bedrock.
 - **Compras direto do banco**: cada pessoa conecta o próprio banco pelo Meu Pluggy (Open Finance, só leitura) em Ajustes. As compras no cartão chegam uma vez por dia, a IA escolhe a categoria, e o que ficar em dúvida ou parecer repetido espera conferência em Lançamentos.
+- **Carteira**: o que cada pessoa tem investido no banco conectado, em Investimentos, com a divisão por tipo e por pessoa. É lido junto com as compras e mostra o valor informado pelo banco.
 - **Cartão de crédito por fatura**: cada cartão tem um dia de fechamento, e a compra entra na fatura do mês certo.
 - **Parcelamentos**: compras parceladas viram um plano, com as parcelas lançadas mês a mês e a opção de quitar antecipado.
 - **Recorrentes**: despesas e receitas fixas ficam em uma seção própria e são lançadas automaticamente.

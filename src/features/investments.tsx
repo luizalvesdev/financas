@@ -1,7 +1,7 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Pressable, StyleSheet, View } from 'react-native';
 
-import { Button, EmptyState, ErrorNote, MonthSwitcher, Screen, Skeleton, Stat, Txt } from '@/components/ui';
+import { Button, EmptyState, ErrorNote, MonthSwitcher, Screen, SectionTitle, Skeleton, Stat, Txt } from '@/components/ui';
 import { useAppData, useRemote } from '@/lib/data';
 import { formatDayHeader, formatMoney, formatMonth, formatShortDate } from '@/lib/format';
 import { radius, space, useColors, useIsDesktop } from '@/lib/theme';
@@ -9,6 +9,7 @@ import type { Investment, InvestmentsMonth, Lookups } from '@/shared/types';
 
 import { DesktopPage } from './desktop/shell';
 import { useEntryActions } from './navigation';
+import { PortfolioCard } from './portfolio';
 
 function byDay(items: Investment[]): [string, Investment[]][] {
   const groups = new Map<string, Investment[]>();
@@ -82,15 +83,18 @@ export function InvestmentsPage() {
   if (desktop) {
     return (
       <DesktopPage title="Investimentos">
-        <View style={{ flexDirection: 'row', justifyContent: 'flex-end' }}>
-          <Button title="Novo investimento" icon="add" variant="secondary" onPress={() => actions.newInvestment()} />
-        </View>
+        <PortfolioCard />
+        <SectionTitle right={<Button title="Novo investimento" icon="add" variant="secondary" onPress={() => actions.newInvestment()} />}>
+          Aportes lançados
+        </SectionTitle>
         <Content />
       </DesktopPage>
     );
   }
   return (
     <Screen>
+      <PortfolioCard />
+      <SectionTitle>Aportes lançados</SectionTitle>
       <MonthSwitcher month={month} onShift={shiftMonth} />
       <Button title="Novo investimento" icon="add" onPress={() => actions.newInvestment()} full />
       <Content />

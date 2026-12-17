@@ -41,7 +41,7 @@ async function signUp(label) {
 const access = { clientId: randomUUID(), clientSecret: `pluggy_sk_${RUN}`, itemId: randomUUID() };
 const card = randomUUID();
 const checking = randomUUID();
-const fake = { secretExpired: false, status: 'UPDATED', down: false, transactions: [], pageSize: 500, reads: 0 };
+const fake = { secretExpired: false, status: 'UPDATED', down: false, transactions: [], investments: [], investmentsPageSize: 500, investmentsDown: false, pageSize: 500, reads: 0 };
 
 const pluggy = createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
@@ -73,6 +73,15 @@ const pluggy = createServer(async (req, res) => {
     return reply(200, {
       results: all.slice(start, end),
       next: end < all.length ? `?accountId=${accountId}&dateFrom=${from}&after=${end}` : null,
+    });
+  }
+  if (url.pathname === '/v2/investments') {
+    if (fake.investmentsDown) return reply(403, {});
+    const start = Number(url.searchParams.get('after') ?? 0);
+    const end = start + fake.investmentsPageSize;
+    return reply(200, {
+      results: fake.investments.slice(start, end),
+      next: end < fake.investments.length ? `?itemId=${access.itemId}&after=${end}` : null,
     });
   }
   return reply(404, {});
@@ -298,6 +307,64 @@ describe('purchases from the bank', () => {
     fake.pageSize = 500;
   });
 
+  describe('portfolio', () => {
+    const portfolio = async (token = A.token) => (await api('GET', 'portfolio', { token })).data;
+    const cdb = (balance, extra = {}) => ({
+      id: randomUUID(), name: 'RDB Nubank', type: 'FIXED_INCOME', subtype: 'CDB', currencyCode: 'BRL', balance, amount: balance + 1,
+      amountOriginal: balance - 10, rate: 100, rateType: 'CDI', issuer: 'Nu Financeira', dueDate: '2028-05-10T00:00:00.000Z',
+      date: `${TODAY}T00:00:00.000Z`, status: 'ACTIVE', ...extra,
+    });
+
+    test('positions are read, equal ones added up, and what was sold left out', async () => {
+      fake.investmentsPageSize = 2;
+      fake.investments = [
+        cdb(100.1),
+        cdb(200.2, { dueDate: '2027-01-15T00:00:00.000Z' }),
+        cdb(0, { name: 'Vazio' }),
+        cdb(999, { name: 'Resgatado', status: 'TOTAL_WITHDRAWAL' }),
+        { id: randomUUID(), name: 'GGRC11', code: 'GGRC11', type: 'EQUITY', subtype: 'REAL_ESTATE_FUND', currencyCode: 'BRL', quantity: 10, balance: 1100, amount: 1100, amountOriginal: 5 },
+        cdb(50, { name: 'Tesouro IPCA+ 2035', subtype: 'TREASURY', rate: null, rateType: null, fixedAnnualRate: 6.2 }),
+        cdb(70, { name: 'CDB pré', rate: null, rateType: null, fixedAnnualRate: 12.5 }),
+        { id: randomUUID(), name: 'Conta global', type: 'OTHER', currencyCode: 'USD', balance: 30 },
+      ];
+      const result = await sync();
+      fake.investmentsPageSize = 500;
+      assert.equal(result.holdings, true);
+      const { connected, holdings } = await portfolio();
+      assert.equal(connected, true);
+      const seen = holdings.map((h) => [h.name, h.kind, h.valueCents, h.investedCents, h.rate, h.positions]);
+      assert.deepEqual(seen, [
+        ['GGRC11', 'fii', 110000, null, null, 1],
+        ['RDB Nubank', 'cdi', 30030, 28030, '100% do CDI', 2],
+        ['CDB pré', 'prefixado', 7000, 6000, '12,5% ao ano', 1],
+        ['Tesouro IPCA+ 2035', 'inflacao', 5000, 4000, '6,2% ao ano', 1],
+        ['Conta global', 'outro', null, null, null, 1],
+      ]);
+      const rdb = holdings.find((h) => h.name === 'RDB Nubank');
+      assert.deepEqual([rdb.dueOn, rdb.valuedOn, rdb.memberId], ['2027-01-15', TODAY, A.member.id]);
+    });
+
+    test('a new read replaces the last one', async () => {
+      fake.investments = [cdb(500)];
+      await sync();
+      assert.deepEqual((await portfolio()).holdings.map((h) => h.valueCents), [50000]);
+    });
+
+    test('when the bank does not share it, the last read stays and purchases still arrive', async () => {
+      fake.investmentsDown = true;
+      const result = await arrive(purchase('UBER *TRIP CARTEIRA', 12.34));
+      fake.investmentsDown = false;
+      assert.equal(result.entered + result.review, 1);
+      assert.equal(result.holdings, false);
+      assert.deepEqual((await portfolio()).holdings.map((h) => h.valueCents), [50000]);
+    });
+
+    test('another household does not see it', async () => {
+      assert.deepEqual(await portfolio(B.token), { connected: false, holdings: [] });
+      assert.equal((await api('GET', 'portfolio')).status, 401);
+    });
+  });
+
   test('a problem with the bank is told to its owner and clears by itself', async () => {
     const problem = async (change, message) => {
       Object.assign(fake, change);
@@ -313,7 +380,7 @@ describe('purchases from the bank', () => {
     await problem({ status: 'LOGIN_ERROR' }, /autorize de novo/);
     await problem({ down: true }, /não respondeu/);
     const count = (await expenses()).length;
-    assert.deepEqual(await sync(), { entered: 0, review: 0, more: false, problems: [] });
+    assert.deepEqual(await sync(), { entered: 0, review: 0, more: false, holdings: true, problems: [] });
     assert.equal((await expenses()).length, count, 'connecting the same bank again brings nothing twice');
   });
 
@@ -324,10 +391,11 @@ describe('purchases from the bank', () => {
     assert.equal((await api('GET', 'captures', { token: B.token })).data.length, 0);
     const reads = fake.reads;
     await connect(A.token);
-    assert.deepEqual((await api('POST', 'bank/sync', { token: B.token, body: { force: true } })).data, { entered: 0, review: 0, more: false, problems: [] });
+    assert.deepEqual((await api('POST', 'bank/sync', { token: B.token, body: { force: true } })).data, { entered: 0, review: 0, more: false, holdings: false, problems: [] });
     assert.equal(fake.reads, reads, 'B does not read the bank of A');
     assert.equal((await api('DELETE', `bank/${connectionId}`, { token: B.token })).status, 404);
     assert.equal((await api('DELETE', `bank/${connectionId}`, { token: A.token })).status, 204);
     assert.equal((await api('GET', 'bank', { token: A.token })).data.length, 0);
+    assert.deepEqual((await api('GET', 'portfolio', { token: A.token })).data, { connected: false, holdings: [] });
   });
 });

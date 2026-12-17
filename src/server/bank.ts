@@ -1,16 +1,16 @@
 import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, lte, notExists, or, sql } from 'drizzle-orm';
 import { StatusError } from 'expo-server';
 
-import { bankConnections, captures, expenses, members } from '@/db/schema';
+import { bankConnections, captures, expenses, holdings, members } from '@/db/schema';
 import { monthEnd, monthOf, monthStart, shiftDay, today } from '@/shared/dates';
-import type { BankConnection, BankSync, Capture, Draft, ExpenseInput, Lookups } from '@/shared/types';
+import type { BankConnection, BankSync, Capture, Draft, ExpenseInput, Holding, Lookups, Portfolio } from '@/shared/types';
 
 import { describeShops, type Shop } from './ai';
 import type { Me } from './auth';
 import { getDb } from './db';
 import { createExpense, ensureRecurring, lookups as loadLookups } from './finance';
 import { notFound } from './http';
-import { BankProblem, type BankPurchase, checkAccess, listPurchases, type PluggyAccess } from './pluggy';
+import { type BankHolding, BankProblem, type BankPurchase, checkAccess, type PluggyAccess, readBank } from './pluggy';
 import { decrypt, encrypt } from './secret';
 
 // Pluggy reads the bank once a day, so there is no gain in asking more often than this.
@@ -213,6 +213,17 @@ async function enter(me: Me, connection: Connection, purchase: BankPurchase, sho
   }
 }
 
+// Both run in one transaction, so the portfolio is never seen half read.
+async function replaceHoldings(connection: Connection, read: BankHolding[]): Promise<void> {
+  const db = getDb();
+  const clear = db.delete(holdings).where(eq(holdings.connectionId, connection.id));
+  if (!read.length) return void (await clear);
+  await db.batch([
+    clear,
+    db.insert(holdings).values(read.map((h) => ({ ...h, householdId: connection.householdId, connectionId: connection.id }))),
+  ]);
+}
+
 async function syncOne(me: Me, connection: Connection): Promise<Omit<BankSync, 'problems'>> {
   const db = getDb();
   const day = today();
@@ -221,7 +232,9 @@ async function syncOne(me: Me, connection: Connection): Promise<Omit<BankSync, '
   // Read a little before the window, so a purchase is not taken as gone just for being at its edge.
   const readFrom = shiftDay(from, -NEAR_DAYS);
   const clientSecret = await decrypt(connection.clientSecret, secretContext(me.id, connection.itemId));
-  const { purchases, readAt } = await listPurchases({ clientId: connection.clientId, clientSecret, itemId: connection.itemId }, readFrom);
+  const access = { clientId: connection.clientId, clientSecret, itemId: connection.itemId };
+  const { purchases, holdings: held, readAt } = await readBank(access, readFrom);
+  if (held) await replaceHoldings(connection, held);
 
   const keys = new Set(purchases.map((p) => captureKey(me.id, p)));
   const received: Received[] = await db
@@ -258,7 +271,7 @@ async function syncOne(me: Me, connection: Connection): Promise<Omit<BankSync, '
 
   fresh.sort((a, b) => a.purchase.purchasedOn.localeCompare(b.purchase.purchasedOn));
   const batch = fresh.slice(0, BATCH);
-  const result = { entered: 0, review: 0, more: fresh.length > batch.length };
+  const result = { entered: 0, review: 0, more: fresh.length > batch.length, holdings: Boolean(held?.length) };
   if (batch.length) {
     const lookups = await loadLookups(me);
     const shops = await readShops(
@@ -298,7 +311,7 @@ export async function sync(me: Me, force: boolean): Promise<BankSync> {
     )
     .returning();
 
-  const total: BankSync = { entered: 0, review: 0, more: false, problems: [] };
+  const total: BankSync = { entered: 0, review: 0, more: false, holdings: false, problems: [] };
   for (const connection of due) {
     try {
       const [owner] = await db
@@ -309,6 +322,7 @@ export async function sync(me: Me, force: boolean): Promise<BankSync> {
       total.entered += result.entered;
       total.review += result.review;
       total.more ||= result.more;
+      total.holdings ||= result.holdings;
     } catch (error) {
       console.error('Bank sync failed', connection.id, error);
       const message = error instanceof BankProblem ? error.message : 'O Pluggy não respondeu. O app tenta de novo sozinho.';
@@ -373,4 +387,38 @@ export async function listRecent(me: Me): Promise<Capture[]> {
     .orderBy(desc(captures.createdAt))
     .limit(5);
   return rows.map((r) => ({ ...r, createdAt: r.createdAt.toISOString() }));
+}
+
+// Savings kept as many small deposits come as one line per deposit, so equal ones are added up.
+export async function portfolio(me: Me): Promise<Portfolio> {
+  const db = getDb();
+  const [connections, rows] = await db.batch([
+    db.select({ id: bankConnections.id }).from(bankConnections).where(eq(bankConnections.householdId, me.householdId)).limit(1),
+    db
+      .select({ holding: holdings, bank: bankConnections.name, memberId: bankConnections.memberId })
+      .from(holdings)
+      .innerJoin(bankConnections, eq(bankConnections.id, holdings.connectionId))
+      .where(eq(holdings.householdId, me.householdId)),
+  ]);
+  const groups = new Map<string, Holding>();
+  const add = (a: number | null, b: number | null) => (a === null || b === null ? null : a + b);
+  for (const { holding: h, bank, memberId } of rows) {
+    const key = JSON.stringify([h.connectionId, h.kind, h.name, h.code, h.issuer, h.rate, h.valueCents === null]);
+    const same = groups.get(key);
+    if (!same) {
+      const { id, kind, name, issuer, rate, quantity, valueCents, investedCents, dueOn, valuedOn } = h;
+      groups.set(key, { id, memberId, bank, kind, name, issuer, rate, quantity, valueCents, investedCents, dueOn, valuedOn, positions: 1 });
+      continue;
+    }
+    same.positions++;
+    same.quantity = add(same.quantity, h.quantity);
+    same.valueCents = add(same.valueCents, h.valueCents);
+    same.investedCents = add(same.investedCents, h.investedCents);
+    if (h.dueOn && (!same.dueOn || h.dueOn < same.dueOn)) same.dueOn = h.dueOn;
+    if (h.valuedOn && (!same.valuedOn || h.valuedOn < same.valuedOn)) same.valuedOn = h.valuedOn;
+  }
+  return {
+    connected: connections.length > 0,
+    holdings: [...groups.values()].sort((a, b) => (b.valueCents ?? -1) - (a.valueCents ?? -1)),
+  };
 }

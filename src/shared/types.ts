@@ -187,7 +187,44 @@ export type BankConnection = {
 };
 
 // problems: what keeps a bank from being read, to show the person. more: call again for the rest.
-export type BankSync = { entered: number; review: number; more: boolean; problems: string[] };
+// holdings: a portfolio was read, so the screens showing it are out of date.
+export type BankSync = { entered: number; review: number; more: boolean; holdings: boolean; problems: string[] };
+
+export const HOLDING_KINDS = {
+  cdi: 'Renda fixa pós (CDI e Selic)',
+  inflacao: 'Renda fixa atrelada à inflação',
+  prefixado: 'Renda fixa prefixada',
+  renda_fixa: 'Renda fixa, outras',
+  fundo: 'Fundos de investimento',
+  acao: 'Ações e BDRs',
+  fii: 'Fundos imobiliários',
+  etf: 'ETFs',
+  previdencia: 'Previdência',
+  outro: 'Outros',
+} as const;
+export type HoldingKind = keyof typeof HOLDING_KINDS;
+
+// What a person holds today, as the bank reports it. Equal positions of a bank come as one.
+export type Holding = {
+  id: string;
+  memberId: string;
+  bank: string;
+  kind: HoldingKind;
+  name: string;
+  issuer: string | null;
+  rate: string | null;
+  quantity: number | null;
+  // After taxes. Null when the bank only reports it in another currency.
+  valueCents: number | null;
+  // What was put in, only for fixed income.
+  investedCents: number | null;
+  // The closest one, when there is more than one position.
+  dueOn: string | null;
+  valuedOn: string | null;
+  positions: number;
+};
+
+export type Portfolio = { connected: boolean; holdings: Holding[] };
 
 export type Breakdown = { id: string | null; label: string; cents: number; goalCents?: number | null };
 

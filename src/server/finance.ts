@@ -83,6 +83,7 @@ export async function lookups(me: Me): Promise<Lookups> {
       name: a.name,
       ownerMemberId: a.ownerMemberId,
       closingDay: a.closingDay,
+      cardEndings: a.cardEndings,
       archived: a.archivedAt !== null,
     })),
   };
@@ -342,7 +343,11 @@ function splitInstallments(totalCents: number, count: number): number[] {
   return parts;
 }
 
-export async function createExpense(input: ExpenseInput, me: Me): Promise<{ id: string }> {
+export async function createExpense(
+  input: ExpenseInput,
+  me: Me,
+  source: 'manual' | 'ia' | 'notificacao' = input.rawText ? 'ia' : 'manual',
+): Promise<{ id: string }> {
   const db = getDb();
   const common = {
     householdId: me.householdId,
@@ -351,7 +356,6 @@ export async function createExpense(input: ExpenseInput, me: Me): Promise<{ id: 
     accountId: input.accountId,
     memberId: input.memberId,
   };
-  const source = input.rawText ? ('ia' as const) : ('manual' as const);
   const closingDay = await closingDayOf(me.householdId, input.accountId);
   const billingOf = (spentOn: string) => billingMonth(spentOn, input.paymentMethod, closingDay);
 
@@ -1302,7 +1306,7 @@ export async function createAccount(
 }
 
 // A new closing day applies to expenses entered or edited from now on; past ones keep their month.
-export async function updateAccount(hid: string, id: string, changes: { closingDay: number | null }): Promise<void> {
+export async function updateAccount(hid: string, id: string, changes: { closingDay?: number | null; cardEndings?: string[] }): Promise<void> {
   const rows = await getDb()
     .update(accounts)
     .set(changes)

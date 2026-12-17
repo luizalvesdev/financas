@@ -5,6 +5,7 @@ import {
   date,
   index,
   integer,
+  jsonb,
   pgEnum,
   pgTable,
   primaryKey,
@@ -14,6 +15,8 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
+
+import type { Draft } from '@/shared/types';
 
 const id = () => uuid('id').primaryKey().defaultRandom();
 const createdAt = () => timestamp('created_at', { withTimezone: true }).notNull().defaultNow();
@@ -32,7 +35,9 @@ export const expenseSource = pgEnum('expense_source', [
   'importado',
   'recorrente',
   'parcela',
+  'notificacao',
 ]);
+export const captureStatus = pgEnum('capture_status', ['lancado', 'revisar', 'ignorado', 'descartado']);
 export const incomeSource = pgEnum('income_source', ['manual', 'importado', 'recorrente']);
 
 // A household is the tenant: every row of financial data belongs to exactly one.
@@ -127,6 +132,8 @@ export const accounts = pgTable(
     ownerMemberId: uuid('owner_member_id').references(() => members.id),
     // Day the credit card invoice closes; null means purchases count in the month they were made.
     closingDay: smallint('closing_day'),
+    // Last four digits of each physical or virtual card, to match purchase notifications.
+    cardEndings: text('card_endings').array().notNull().default(sql`'{}'::text[]`),
     archivedAt: timestamp('archived_at', { withTimezone: true }),
     createdAt: createdAt(),
   },
@@ -243,6 +250,51 @@ export const expenses = pgTable(
       'expenses_installment_pair',
       sql`(${t.installmentPlanId} is null) = (${t.installmentNumber} is null)`,
     ),
+  ],
+);
+
+// A phone allowed to send purchase notifications. The key only creates captures: it cannot read data.
+export const deviceKeys = pgTable(
+  'device_keys',
+  {
+    id: id(),
+    memberId: uuid('member_id')
+      .notNull()
+      .references(() => members.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    // Card used when the notification does not carry a known card ending.
+    accountId: uuid('account_id').references(() => accounts.id, { onDelete: 'set null' }),
+    tokenHash: text('token_hash').notNull().unique(),
+    lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [index('device_keys_member_idx').on(t.memberId)],
+);
+
+// A notification received from a phone and what became of it.
+export const captures = pgTable(
+  'captures',
+  {
+    id: id(),
+    householdId: householdId(),
+    memberId: uuid('member_id')
+      .notNull()
+      .references(() => members.id, { onDelete: 'cascade' }),
+    deviceKeyId: uuid('device_key_id').references(() => deviceKeys.id, { onDelete: 'set null' }),
+    text: text('text').notNull(),
+    // Stops the same notification sent twice at the same moment from becoming two expenses.
+    dedupeKey: text('dedupe_key').notNull().unique(),
+    status: captureStatus('status').notNull().default('revisar'),
+    // What the AI read, kept while it waits for review.
+    draft: jsonb('draft').$type<Draft>(),
+    merchant: text('merchant'),
+    expenseId: uuid('expense_id').references(() => expenses.id, { onDelete: 'set null' }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index('captures_member_idx').on(t.memberId, t.createdAt),
+    index('captures_merchant_idx').on(t.householdId, sql`lower(${t.merchant})`),
+    index('captures_expense_idx').on(t.expenseId),
   ],
 );
 

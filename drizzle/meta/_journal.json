@@ -64,6 +64,13 @@
       "when": 1795781688706,
       "tag": "0008_recurring_investments",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797519339324,
+      "tag": "0009_captures",
+      "breakpoints": true
     }
   ]
 }

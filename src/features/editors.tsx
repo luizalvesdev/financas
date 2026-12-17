@@ -53,7 +53,7 @@ export function NewExpense({ draft, startInstallments, ...props }: EditorProps &
         recurring: false,
       }}
       onSubmit={async (values) => {
-        await api('/expenses', { method: 'POST', body: { ...values, rawText: draft?.rawText ?? null } });
+        await api('/expenses', { method: 'POST', body: { ...values, rawText: draft?.rawText ?? null, captureId: draft?.captureId } });
         changed();
         props.onDone();
       }}

@@ -1,7 +1,7 @@
 import { and, eq, gt, isNull, sql } from 'drizzle-orm';
 import { StatusError } from 'expo-server';
 
-import { categories, householdInvites, households, members, sessions } from '@/db/schema';
+import { captures, categories, deviceKeys, householdInvites, households, members, sessions } from '@/db/schema';
 import type { Member } from '@/shared/types';
 
 import { getDb } from './db';
@@ -16,12 +16,12 @@ const STARTER_CATEGORIES = ['Mercado', 'Moradia', 'Transporte', 'Alimentação',
 // The signed-in person plus the household (tenant) every query must be scoped to.
 export type Me = Member & { householdId: string };
 
-async function sha256(value: string): Promise<string> {
+export async function sha256(value: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-function randomToken(): string {
+export function randomToken(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(32));
   return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
@@ -35,7 +35,7 @@ function normalizeInviteCode(code: string): string {
   return code.replace(/[\s-]/g, '').toUpperCase();
 }
 
-function bearer(request: Request): string | null {
+export function bearer(request: Request): string | null {
   const header = request.headers.get('authorization');
   return header?.startsWith('Bearer ') ? header.slice(7) : null;
 }
@@ -163,6 +163,8 @@ export async function deleteAccount(me: Me, password: string): Promise<void> {
   }
   await db.batch([
     db.delete(sessions).where(eq(sessions.memberId, me.id)),
+    db.delete(captures).where(eq(captures.memberId, me.id)),
+    db.delete(deviceKeys).where(eq(deviceKeys.memberId, me.id)),
     db
       .update(members)
       .set({ name: 'Ex-membro', email: `removido-${me.id}@removido.invalid`, passwordHash: null, authUserId: null })

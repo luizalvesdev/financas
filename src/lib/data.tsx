@@ -1,9 +1,13 @@
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { AppState } from 'react-native';
 
 import { addMonths, monthOf, today } from '@/shared/dates';
 import type { Draft, Lookups } from '@/shared/types';
 
 import { api } from './api';
+
+// Purchases arrive by themselves while the app is in the background, so coming back reloads the screens.
+const STALE_AFTER_MS = 15_000;
 
 type AppData = {
   lookups: Lookups | null;
@@ -41,6 +45,19 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     return () => {
       active = false;
     };
+  }, []);
+
+  useEffect(() => {
+    let leftAt = 0;
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state !== 'active') {
+        leftAt = leftAt || Date.now();
+        return;
+      }
+      if (leftAt && Date.now() - leftAt > STALE_AFTER_MS) setVersion((v) => v + 1);
+      leftAt = 0;
+    });
+    return () => subscription.remove();
   }, []);
 
   const value = useMemo<AppData>(

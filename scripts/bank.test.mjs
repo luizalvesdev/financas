@@ -167,6 +167,11 @@ describe('purchases from the bank', () => {
     assert.equal((await expenses()).find((e) => e.amountCents === 3100).accountId, virtual);
   });
 
+  test('leftover installments of a cancelled purchase stay out', async () => {
+    const leftover = purchase('LOJA CANCELADA', 80, { creditCardMetadata: { installmentNumber: 6, totalInstallments: 1 } });
+    assert.deepEqual(summary(await arrive(leftover)), { entered: 0, review: 0 });
+  });
+
   test('installments become one plan', async () => {
     const part = (n) =>
       purchase(`FARMACIA PAGUE MENOS ${n}/3`, 100, { creditCardMetadata: { installmentNumber: n, totalInstallments: 3, purchaseDate: `${TODAY}T03:00:00.000Z` } });

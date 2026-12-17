@@ -85,8 +85,9 @@ function readPurchase(t: Transaction, account: Account): BankPurchase | null {
   if (credit ? t.amount <= 0 || NOT_PURCHASES.has(t.operationType ?? '') : t.operationType !== 'CARTAO') return null;
   const card = t.creditCardMetadata ?? {};
   const count = card.totalInstallments ?? 1;
-  // The first installment creates the whole plan, so the others are already entered.
-  if (count > 1 && card.installmentNumber !== 1) return null;
+  // The first installment creates the whole plan, so the others are already entered. Nubank can also send
+  // leftovers of a cancelled purchase numbered like "6 of 1", which would pass as a new purchase.
+  if ((card.installmentNumber ?? 1) > 1 || (count > 1 && card.installmentNumber !== 1)) return null;
 
   const reais = t.currencyCode === 'BRL' ? t.amount : t.amountInAccountCurrency;
   const chargeCents = reais ? Math.round(Math.abs(reais) * 100) : null;

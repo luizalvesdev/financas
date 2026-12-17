@@ -71,6 +71,13 @@
       "when": 1797519339324,
       "tag": "0009_captures",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797521827578,
+      "tag": "0010_bank",
+      "breakpoints": true
     }
   ]
 }

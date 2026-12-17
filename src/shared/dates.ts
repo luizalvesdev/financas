@@ -36,3 +36,9 @@ export function isIsoDate(value: string): boolean {
   const day = Number(value.slice(8));
   return day >= 1 && day <= daysInMonth(value.slice(0, 7));
 }
+
+export function shiftDay(isoDate: string, delta: number): string {
+  const date = new Date(`${isoDate}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + delta);
+  return date.toISOString().slice(0, 10);
+}

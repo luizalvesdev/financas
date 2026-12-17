@@ -2,12 +2,13 @@ import { createContext, type ReactNode, useCallback, useContext, useEffect, useM
 import { AppState } from 'react-native';
 
 import { addMonths, monthOf, today } from '@/shared/dates';
-import type { Draft, Lookups } from '@/shared/types';
+import type { BankSync, Draft, Lookups } from '@/shared/types';
 
 import { api } from './api';
 
-// Purchases arrive by themselves while the app is in the background, so coming back reloads the screens.
+// Someone else may have entered something meanwhile, so coming back to the app reloads the screens.
 const STALE_AFTER_MS = 15_000;
+const MAX_SYNC_ROUNDS = 20;
 
 type AppData = {
   lookups: Lookups | null;
@@ -18,6 +19,9 @@ type AppData = {
   shiftMonth: (delta: number) => void;
   version: number;
   changed: () => void;
+  // Asks the server to read the banks that are due. `force` does not wait for the next hour.
+  syncBanks: (force?: boolean) => Promise<BankSync | null>;
+  bankProblems: string[];
 };
 
 const AppDataContext = createContext<AppData | null>(null);
@@ -27,6 +31,25 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
   const [lookupsError, setLookupsError] = useState<string | null>(null);
   const [month, setMonth] = useState(() => monthOf(today()));
   const [version, setVersion] = useState(0);
+  const [bankProblems, setBankProblems] = useState<string[]>([]);
+
+  const syncBanks = useCallback(async (force = false) => {
+    const total: BankSync = { entered: 0, review: 0, more: true, problems: [] };
+    try {
+      for (let round = 0; total.more && round < MAX_SYNC_ROUNDS; round++) {
+        const result = await api<BankSync>('/bank/sync', { method: 'POST', body: { force: force && round === 0 } });
+        total.entered += result.entered;
+        total.review += result.review;
+        total.more = result.more;
+        total.problems = result.problems;
+        setBankProblems(result.problems);
+        if (result.entered + result.review > 0) setVersion((v) => v + 1);
+      }
+      return total;
+    } catch {
+      return null;
+    }
+  }, []);
 
   const reloadLookups = useCallback(async () => {
     try {
@@ -48,17 +71,26 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
+    // Runs after the screens load, and never holds them.
+    const timer = setTimeout(() => void syncBanks(), 0);
+    return () => clearTimeout(timer);
+  }, [syncBanks]);
+
+  useEffect(() => {
     let leftAt = 0;
     const subscription = AppState.addEventListener('change', (state) => {
       if (state !== 'active') {
         leftAt = leftAt || Date.now();
         return;
       }
-      if (leftAt && Date.now() - leftAt > STALE_AFTER_MS) setVersion((v) => v + 1);
+      if (leftAt && Date.now() - leftAt > STALE_AFTER_MS) {
+        setVersion((v) => v + 1);
+        void syncBanks();
+      }
       leftAt = 0;
     });
     return () => subscription.remove();
-  }, []);
+  }, [syncBanks]);
 
   const value = useMemo<AppData>(
     () => ({
@@ -70,8 +102,10 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       shiftMonth: (delta) => setMonth((m) => addMonths(m, delta)),
       version,
       changed: () => setVersion((v) => v + 1),
+      syncBanks,
+      bankProblems,
     }),
-    [lookups, lookupsError, reloadLookups, month, version],
+    [lookups, lookupsError, reloadLookups, month, version, syncBanks, bankProblems],
   );
   return <AppDataContext.Provider value={value}>{children}</AppDataContext.Provider>;
 }

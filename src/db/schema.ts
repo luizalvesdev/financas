@@ -12,6 +12,7 @@ import {
   smallint,
   text,
   timestamp,
+  unique,
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
@@ -35,7 +36,7 @@ export const expenseSource = pgEnum('expense_source', [
   'importado',
   'recorrente',
   'parcela',
-  'notificacao',
+  'banco',
 ]);
 export const captureStatus = pgEnum('capture_status', ['lancado', 'revisar', 'ignorado', 'descartado']);
 export const incomeSource = pgEnum('income_source', ['manual', 'importado', 'recorrente']);
@@ -132,7 +133,7 @@ export const accounts = pgTable(
     ownerMemberId: uuid('owner_member_id').references(() => members.id),
     // Day the credit card invoice closes; null means purchases count in the month they were made.
     closingDay: smallint('closing_day'),
-    // Last four digits of each physical or virtual card, to match purchase notifications.
+    // Last four digits of each physical or virtual card, to match purchases received from the bank.
     cardEndings: text('card_endings').array().notNull().default(sql`'{}'::text[]`),
     archivedAt: timestamp('archived_at', { withTimezone: true }),
     createdAt: createdAt(),
@@ -253,25 +254,35 @@ export const expenses = pgTable(
   ],
 );
 
-// A phone allowed to send purchase notifications. The key only creates captures: it cannot read data.
-export const deviceKeys = pgTable(
-  'device_keys',
+// One bank a person shares through Meu Pluggy (Open Finance), read with their own Pluggy access.
+export const bankConnections = pgTable(
+  'bank_connections',
   {
     id: id(),
+    householdId: householdId(),
     memberId: uuid('member_id')
       .notNull()
       .references(() => members.id, { onDelete: 'cascade' }),
     name: text('name').notNull(),
-    // Card used when the notification does not carry a known card ending.
+    // Card used when the purchase does not carry a known card ending.
     accountId: uuid('account_id').references(() => accounts.id, { onDelete: 'set null' }),
-    tokenHash: text('token_hash').notNull().unique(),
-    lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+    itemId: uuid('item_id').notNull(),
+    clientId: uuid('client_id').notNull(),
+    // Encrypted with BANK_SECRET_KEY, never sent back to the app.
+    clientSecret: text('client_secret').notNull(),
+    // Purchases before this day are left out, since they were already entered by hand.
+    startsOn: day('starts_on').notNull(),
+    // Last time the bank itself was read by Pluggy.
+    bankReadAt: timestamp('bank_read_at', { withTimezone: true }),
+    syncedAt: timestamp('synced_at', { withTimezone: true }),
+    attemptedAt: timestamp('attempted_at', { withTimezone: true }),
+    error: text('error'),
     createdAt: createdAt(),
   },
-  (t) => [index('device_keys_member_idx').on(t.memberId)],
+  (t) => [unique('bank_connections_member_item').on(t.memberId, t.itemId), index('bank_connections_household_idx').on(t.householdId)],
 );
 
-// A notification received from a phone and what became of it.
+// A purchase received from the bank and what became of it.
 export const captures = pgTable(
   'captures',
   {
@@ -280,12 +291,14 @@ export const captures = pgTable(
     memberId: uuid('member_id')
       .notNull()
       .references(() => members.id, { onDelete: 'cascade' }),
-    deviceKeyId: uuid('device_key_id').references(() => deviceKeys.id, { onDelete: 'set null' }),
+    connectionId: uuid('connection_id').references(() => bankConnections.id, { onDelete: 'set null' }),
     text: text('text').notNull(),
-    // Stops the same notification sent twice at the same moment from becoming two expenses.
+    amountCents: integer('amount_cents'),
+    purchasedOn: day('purchased_on'),
+    // The bank's id for the purchase: the same one is never entered twice.
     dedupeKey: text('dedupe_key').notNull().unique(),
     status: captureStatus('status').notNull().default('revisar'),
-    // What the AI read, kept while it waits for review.
+    // What was read, kept while it waits for review.
     draft: jsonb('draft').$type<Draft>(),
     merchant: text('merchant'),
     expenseId: uuid('expense_id').references(() => expenses.id, { onDelete: 'set null' }),

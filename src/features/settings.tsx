@@ -12,7 +12,7 @@ import { radius, space, useColors, useIsDesktop } from '@/lib/theme';
 import { monthOf, today } from '@/shared/dates';
 import type { Account, Category, Lookups } from '@/shared/types';
 
-import { AutoEntryCard } from './auto-entry';
+import { BankCard } from './bank';
 import { type Column, Row, Table } from './desktop/controls';
 import { DesktopPage } from './desktop/shell';
 
@@ -180,7 +180,7 @@ function parseClosingDay(text: string): number | null | undefined {
 
 const CLOSING_HINT = 'Compras no crédito a partir desse dia entram na fatura do mês seguinte. Vazio = sem fechamento.';
 
-const ENDINGS_HINT = 'Últimos 4 números, para as compras recebidas do celular caírem no cartão certo. Inclua os cartões virtuais.';
+const ENDINGS_HINT = 'Últimos 4 números, para as compras recebidas do banco caírem no cartão certo. Inclua os cartões virtuais.';
 
 function ClosingDayEditor({ account, actions, inline }: { account: Account; actions: Actions; inline?: boolean }) {
   const [text, setText] = useState(account.closingDay?.toString() ?? '');
@@ -440,7 +440,7 @@ function MobileSettings({ lookups, actions }: { lookups: Lookups; actions: Actio
       <NewAccount lookups={lookups} actions={actions} />
       <ErrorNote>{actions.error}</ErrorNote>
       <SectionTitle>Compras automáticas</SectionTitle>
-      <AutoEntryCard lookups={lookups} />
+      <BankCard lookups={lookups} />
       <SectionTitle>Casa</SectionTitle>
       <InviteCard />
       <DeleteAccountCard />
@@ -567,7 +567,7 @@ function DesktopSettings({ lookups, actions }: { lookups: Lookups; actions: Acti
       </View>
       <View style={{ flexDirection: 'row', gap: space.lg, alignItems: 'flex-start' }}>
         <View style={{ flex: 1 }}>
-          <AutoEntryCard lookups={lookups} />
+          <BankCard lookups={lookups} />
         </View>
         <View style={{ flex: 1 }}>
           <InviteCard />

@@ -7,9 +7,10 @@ import {
 } from '@expo-google-fonts/plus-jakarta-sans';
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { useColorScheme } from 'react-native';
+import { useColorScheme, View } from 'react-native';
 
 import { ConfirmProvider } from '@/components/confirm';
+import { UpdateBanner } from '@/components/update-banner';
 import { AuthProvider, useAuth } from '@/lib/auth';
 
 function RootStack() {
@@ -42,7 +43,12 @@ export default function RootLayout() {
       <StatusBar style="auto" />
       <AuthProvider>
         <ConfirmProvider>
-          <RootStack />
+          <View style={{ flex: 1 }}>
+            <View style={{ flex: 1 }}>
+              <RootStack />
+            </View>
+            <UpdateBanner />
+          </View>
         </ConfirmProvider>
       </AuthProvider>
     </ThemeProvider>

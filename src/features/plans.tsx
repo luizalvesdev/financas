@@ -273,7 +273,7 @@ export function MobilePlans() {
           onChangeText={p.setSearch}
           placeholder="Buscar parcelamento"
           placeholderTextColor={c.text3}
-          style={{ flex: 1, fontFamily: fonts[500], fontSize: 15, color: c.text }}
+          style={{ flex: 1, fontFamily: fonts[500], fontSize: 16, color: c.text }}
         />
       </View>
       {lookups && lookups.accounts.length > 0 && (

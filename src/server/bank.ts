@@ -329,7 +329,11 @@ export async function sync(me: Me, force: boolean): Promise<BankSync> {
         or(
           isNull(bankConnections.attemptedAt),
           lt(bankConnections.attemptedAt, ago(force ? FORCE_AFTER_MS : SYNC_EVERY_MS)),
-          and(isNotNull(bankConnections.error), lt(bankConnections.attemptedAt, ago(RETRY_AFTER_MS))),
+          // The last attempt failed, or was cut before the end.
+          and(
+            lt(bankConnections.attemptedAt, ago(RETRY_AFTER_MS)),
+            or(isNull(bankConnections.syncedAt), lt(bankConnections.syncedAt, bankConnections.attemptedAt)),
+          ),
         ),
       ),
     )

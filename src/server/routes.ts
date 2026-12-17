@@ -1,4 +1,4 @@
-import { StatusError } from 'expo-server';
+import { runTask, StatusError } from 'expo-server';
 import { z } from 'zod';
 
 import { parseEntries } from './ai';
@@ -179,7 +179,11 @@ const routes: Route[] = [
     pattern: /^bank\/sync$/,
     handler: async (request) => {
       const me = await requireMember(request);
-      return json(await bank.sync(me, (await body(request, bankSync)).force));
+      const { force } = await body(request, bankSync);
+      const sync = bank.sync(me, force);
+      // Without this the hosting stops the work halfway when the person leaves or reloads the app.
+      runTask(() => sync.catch(() => undefined));
+      return json(await sync);
     },
   },
   {

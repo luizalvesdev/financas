@@ -253,6 +253,11 @@ const routes: Route[] = [
   },
   {
     method: 'GET',
+    pattern: /^portfolio$/,
+    handler: async (request) => json(await bank.portfolio(await requireMember(request))),
+  },
+  {
+    method: 'GET',
     pattern: /^investments$/,
     handler: async (request) => json(await finance.listInvestments(await hidOf(request), monthParam(request))),
   },

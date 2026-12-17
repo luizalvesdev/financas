@@ -3,6 +3,7 @@ import {
   boolean,
   check,
   date,
+  doublePrecision,
   index,
   integer,
   jsonb,
@@ -17,7 +18,7 @@ import {
   uuid,
 } from 'drizzle-orm/pg-core';
 
-import type { Draft } from '@/shared/types';
+import type { Draft, HoldingKind } from '@/shared/types';
 
 const id = () => uuid('id').primaryKey().defaultRandom();
 const createdAt = () => timestamp('created_at', { withTimezone: true }).notNull().defaultNow();
@@ -282,6 +283,30 @@ export const bankConnections = pgTable(
     createdAt: createdAt(),
   },
   (t) => [unique('bank_connections_member_item').on(t.memberId, t.itemId), index('bank_connections_household_idx').on(t.householdId)],
+);
+
+// What a bank reports the person holds in investments today. Replaced as a whole on every read.
+export const holdings = pgTable(
+  'holdings',
+  {
+    id: id(),
+    householdId: householdId(),
+    connectionId: uuid('connection_id')
+      .notNull()
+      .references(() => bankConnections.id, { onDelete: 'cascade' }),
+    kind: text('kind').$type<HoldingKind>().notNull(),
+    name: text('name').notNull(),
+    // Ticker for what trades on the exchange, tax id for funds.
+    code: text('code'),
+    issuer: text('issuer'),
+    rate: text('rate'),
+    quantity: doublePrecision('quantity'),
+    valueCents: integer('value_cents'),
+    investedCents: integer('invested_cents'),
+    dueOn: day('due_on'),
+    valuedOn: day('valued_on'),
+  },
+  (t) => [index('holdings_household_idx').on(t.householdId), index('holdings_connection_idx').on(t.connectionId)],
 );
 
 // A purchase received from the bank and what became of it.

@@ -115,17 +115,19 @@ function useQuickAdd() {
       }
     },
     discard(key: string) {
-      drop([key]);
+      if (!busy) drop([key]);
     },
     discardAll() {
-      setItems([]);
+      if (!busy) setItems([]);
     },
     edit(key: string) {
       const item = items.find((i) => i.key === key);
-      if (!item) return;
-      drop([key]);
-      if (item.draft.kind === 'income') actions.newIncome(item.draft);
-      else actions.newExpense(item.draft);
+      // While the list is being saved this one may be on its way too: editing it would enter it twice.
+      if (!item || busy) return;
+      // It leaves the list only once it is saved, so closing the form does not lose it.
+      const edit = { draft: item.draft, onSaved: () => drop([key]) };
+      if (item.draft.kind === 'income') actions.newIncome(edit);
+      else actions.newExpense(edit);
     },
     async confirm(key: string) {
       const item = items.find((i) => i.key === key);
@@ -146,15 +148,15 @@ function useQuickAdd() {
       if (busy || items.some((i) => missingOf(i.draft).length)) return;
       setBusy(true);
       setError(null);
-      const failed = new Map<string, string>();
       for (const item of items) {
         try {
           await saveDraft(item.draft);
+          drop([item.key]);
         } catch (e) {
-          failed.set(item.key, e instanceof Error ? e.message : 'Erro ao salvar');
+          const message = e instanceof Error ? e.message : 'Erro ao salvar';
+          setItems((list) => list.map((i) => (i.key === item.key ? { ...i, error: message } : i)));
         }
       }
-      setItems((list) => list.filter((i) => failed.has(i.key)).map((i) => ({ ...i, error: failed.get(i.key) })));
       changed();
       setBusy(false);
     },
@@ -196,7 +198,10 @@ function useCaptureQueue(): DraftQueue {
     busy,
     discard: (key) => void run(only(key), dismiss),
     discardAll: () => void run(items, dismiss),
-    edit: (key) => only(key).forEach((i) => actions.newExpense(i.draft)),
+    edit: (key) => {
+      const [item] = only(key);
+      if (item && !busy) actions.newExpense({ draft: item.draft, onSaved: changed });
+    },
     confirm: (key) =>
       run(
         only(key).filter((i) => !missingOf(i.draft).length),
@@ -273,10 +278,10 @@ function DraftCard({ item, q, lookups, wide }: { item: DraftItem; q: DraftQueue;
   const buttons = (
     <View style={{ flexDirection: 'row', gap: space.sm, justifyContent: wide ? 'flex-end' : 'space-between' }}>
       <View style={!wide && { flex: 1 }}>
-        <Button title="Descartar" variant="outline" onPress={() => q.discard(item.key)} size="sm" full={!wide} />
+        <Button title="Descartar" variant="outline" onPress={() => q.discard(item.key)} disabled={q.busy} size="sm" full={!wide} />
       </View>
       <View style={!wide && { flex: 1 }}>
-        <Button title="Editar" variant="secondary" onPress={() => q.edit(item.key)} size="sm" full={!wide} />
+        <Button title="Editar" variant="secondary" onPress={() => q.edit(item.key)} disabled={q.busy} size="sm" full={!wide} />
       </View>
       <View style={!wide && { flex: 1 }}>
         <Button title="Confirmar" onPress={() => q.confirm(item.key)} disabled={pending} loading={q.busy} size="sm" full={!wide} />
@@ -329,7 +334,7 @@ function DraftList({ q, lookups, wide }: { q: DraftQueue; lookups: Lookups; wide
       {many && (
         <View style={{ flexDirection: 'row', gap: space.sm, justifyContent: wide ? 'flex-end' : 'space-between' }}>
           <View style={!wide && { flex: 1 }}>
-            <Button title="Descartar todos" variant="outline" onPress={q.discardAll} size="sm" full={!wide} />
+            <Button title="Descartar todos" variant="outline" onPress={q.discardAll} disabled={q.busy} size="sm" full={!wide} />
           </View>
           <View style={!wide && { flex: 1 }}>
             <Button

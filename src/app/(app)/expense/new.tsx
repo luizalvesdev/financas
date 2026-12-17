@@ -9,15 +9,15 @@ import { useColors } from '@/lib/theme';
 
 export default function NewExpenseScreen() {
   const c = useColors();
-  const [draft] = useState(() => draftStore.take());
+  const [edit] = useState(draftStore.get);
   const { installments } = useLocalSearchParams<{ installments?: string }>();
   return (
     <SafeAreaView edges={['top']} style={{ flex: 1, backgroundColor: c.bg }}>
       <NewExpense
-        draft={draft}
+        edit={edit}
         startInstallments={installments === '1'}
         layout="screen"
-        header={<ScreenHeader title={installments === '1' ? 'Novo parcelamento' : 'Novo gasto'} onBack={() => router.back()} />}
+        header={<ScreenHeader title={edit ? 'Editar antes de lançar' : installments === '1' ? 'Novo parcelamento' : 'Novo gasto'} onBack={() => router.back()} />}
         onDone={() => router.back()}
       />
     </SafeAreaView>

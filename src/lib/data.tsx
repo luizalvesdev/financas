@@ -148,15 +148,16 @@ export function useRemote<T>(path: string | null) {
   };
 }
 
-let pendingDraft: Draft | null = null;
+// A draft being edited. onSaved takes it off the list it came from, where it stays until then.
+export type DraftEdit = { draft: Draft; onSaved: () => void };
 
+let openEdit: DraftEdit | null = null;
+
+// Hands the draft to the screen about to open. Every opening sets it, and reading keeps it:
+// React can start that screen more than once, and the last start has to find the draft too.
 export const draftStore = {
-  put(draft: Draft) {
-    pendingDraft = draft;
+  set(edit: DraftEdit | null) {
+    openEdit = edit;
   },
-  take(): Draft | null {
-    const draft = pendingDraft;
-    pendingDraft = null;
-    return draft;
-  },
+  get: () => openEdit,
 };

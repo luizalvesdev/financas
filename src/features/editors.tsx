@@ -6,12 +6,11 @@ import { useConfirm } from '@/components/confirm';
 import { ExpenseForm, type FormLayout, IncomeForm, InvestmentForm } from '@/components/entry-forms';
 import { Button, Card, Chips, ErrorNote, Field, Note, PaidToggle, SectionTitle, Spinner, Tag, Txt } from '@/components/ui';
 import { api } from '@/lib/api';
-import { useAppData, useRemote } from '@/lib/data';
+import { type DraftEdit, useAppData, useRemote } from '@/lib/data';
 import { formatDate, formatMoney, formatMonth } from '@/lib/format';
 import { radius, space, useColors } from '@/lib/theme';
 import { monthStart, today } from '@/shared/dates';
 import {
-  type Draft,
   type Expense,
   type Income,
   type InstallmentPlan,
@@ -29,7 +28,8 @@ type EditorProps = {
   onOpenPlan?: (planId: string) => void;
 };
 
-export function NewExpense({ draft, startInstallments, ...props }: EditorProps & { draft: Draft | null; startInstallments?: boolean }) {
+export function NewExpense({ edit, startInstallments, ...props }: EditorProps & { edit?: DraftEdit | null; startInstallments?: boolean }) {
+  const draft = edit?.draft;
   const { lookups, changed } = useAppData();
   if (!lookups) return <Spinner />;
   return (
@@ -54,6 +54,7 @@ export function NewExpense({ draft, startInstallments, ...props }: EditorProps &
       }}
       onSubmit={async (values) => {
         await api('/expenses', { method: 'POST', body: { ...values, rawText: draft?.rawText ?? null, captureId: draft?.captureId } });
+        edit?.onSaved();
         changed();
         props.onDone();
       }}
@@ -160,7 +161,8 @@ export function EditExpense({ id, ...props }: EditorProps & { id: string }) {
   );
 }
 
-export function NewIncome({ draft, ...props }: EditorProps & { draft: Draft | null }) {
+export function NewIncome({ edit, ...props }: EditorProps & { edit?: DraftEdit | null }) {
+  const draft = edit?.draft;
   const c = useColors();
   const { lookups, changed } = useAppData();
   if (!lookups) return <Spinner />;
@@ -188,6 +190,7 @@ export function NewIncome({ draft, ...props }: EditorProps & { draft: Draft | nu
       }}
       onSubmit={async (values) => {
         await api('/incomes', { method: 'POST', body: values });
+        edit?.onSaved();
         changed();
         props.onDone();
       }}

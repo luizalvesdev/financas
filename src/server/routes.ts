@@ -3,7 +3,7 @@ import { z } from 'zod';
 
 import { parseEntries } from './ai';
 import { createInvite, deleteAccount, login, logout, register, requireMember } from './auth';
-import * as capture from './capture';
+import * as bank from './bank';
 import * as finance from './finance';
 import { body, route } from './http';
 import {
@@ -17,6 +17,7 @@ import {
   incomeUpdate,
   investmentCreate,
   investmentUpdate,
+  isoDate,
   month,
   planUpdate,
   uuid,
@@ -56,7 +57,15 @@ const accountCreate = z.object({
 const accountUpdate = z
   .object({ closingDay: closingDay.optional(), cardEndings: cardEndings.optional() })
   .refine((v) => v.closingDay !== undefined || v.cardEndings !== undefined, 'Nada para alterar');
-const deviceCreate = z.object({ name: z.string().trim().min(1).max(60), accountId: uuid.nullable() });
+const bankCreate = z.object({
+  name: z.string().trim().min(1).max(60),
+  accountId: uuid.nullable(),
+  clientId: z.string().trim().pipe(uuid),
+  clientSecret: z.string().trim().min(10).max(200),
+  itemId: z.string().trim().pipe(uuid),
+  startsOn: isoDate,
+});
+const bankSync = z.object({ force: z.boolean().default(false) });
 const recurringKind = z.enum(['expense', 'income', 'investment']);
 const recurringUpdate = z.object({ amountCents: cents.optional(), startsOn: month.optional(), active: z.boolean().optional() });
 
@@ -123,51 +132,52 @@ const routes: Route[] = [
       const input = await body(request, expenseCreate);
       await finance.assertReferences(me.householdId, input);
       const { captureId, ...expense } = input;
-      const created = captureId ? await capture.confirm(me, captureId, expense) : await finance.createExpense(expense, me);
+      const created = captureId ? await bank.confirm(me, captureId, expense) : await finance.createExpense(expense, me);
       return json(created, 201);
     },
   },
   {
-    // Called by the phone with a device key, not by a signed-in person.
-    method: 'POST',
-    pattern: /^captures$/,
-    handler: async (request) => json(await capture.receive(request)),
-  },
-  {
     method: 'GET',
     pattern: /^captures$/,
-    handler: async (request) => json(await capture.listRecent(await requireMember(request))),
+    handler: async (request) => json(await bank.listRecent(await requireMember(request))),
   },
   {
     method: 'GET',
     pattern: /^captures\/pending$/,
-    handler: async (request) => json(await capture.listPending(await requireMember(request))),
+    handler: async (request) => json(await bank.listPending(await requireMember(request))),
   },
   {
     method: 'DELETE',
     pattern: new RegExp(`^captures/${ID}$`),
-    handler: async (request, [id]) => (await capture.dismiss(await requireMember(request), uuid.parse(id)), ok()),
+    handler: async (request, [id]) => (await bank.dismiss(await requireMember(request), uuid.parse(id)), ok()),
   },
   {
     method: 'GET',
-    pattern: /^devices$/,
-    handler: async (request) => json(await capture.listDevices(await requireMember(request))),
+    pattern: /^bank$/,
+    handler: async (request) => json(await bank.listConnections(await requireMember(request))),
   },
   {
     method: 'POST',
-    pattern: /^devices$/,
+    pattern: /^bank$/,
     handler: async (request) => {
       const me = await requireMember(request);
-      const { name, accountId } = await body(request, deviceCreate);
-      await finance.assertReferences(me.householdId, { accountId });
-      const device = await capture.createDevice(me, name, accountId);
-      return json({ ...device, url: `${new URL(request.url).origin}/api/captures` }, 201);
+      const input = await body(request, bankCreate);
+      await finance.assertReferences(me.householdId, { accountId: input.accountId });
+      return json(await bank.connect(me, input), 201);
+    },
+  },
+  {
+    method: 'POST',
+    pattern: /^bank\/sync$/,
+    handler: async (request) => {
+      const me = await requireMember(request);
+      return json(await bank.sync(me, (await body(request, bankSync)).force));
     },
   },
   {
     method: 'DELETE',
-    pattern: new RegExp(`^devices/${ID}$`),
-    handler: async (request, [id]) => (await capture.deleteDevice(await requireMember(request), uuid.parse(id)), ok()),
+    pattern: new RegExp(`^bank/${ID}$`),
+    handler: async (request, [id]) => (await bank.disconnect(await requireMember(request), uuid.parse(id)), ok()),
   },
   {
     method: 'POST',

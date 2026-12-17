@@ -346,7 +346,7 @@ function splitInstallments(totalCents: number, count: number): number[] {
 export async function createExpense(
   input: ExpenseInput,
   me: Me,
-  source: 'manual' | 'ia' | 'notificacao' = input.rawText ? 'ia' : 'manual',
+  source: 'manual' | 'ia' | 'banco' = input.rawText ? 'ia' : 'manual',
 ): Promise<{ id: string }> {
   const db = getDb();
   const common = {

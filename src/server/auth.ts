@@ -1,7 +1,7 @@
 import { and, eq, gt, isNull, sql } from 'drizzle-orm';
 import { StatusError } from 'expo-server';
 
-import { captures, categories, deviceKeys, householdInvites, households, members, sessions } from '@/db/schema';
+import { bankConnections, captures, categories, householdInvites, households, members, sessions } from '@/db/schema';
 import type { Member } from '@/shared/types';
 
 import { getDb } from './db';
@@ -164,7 +164,7 @@ export async function deleteAccount(me: Me, password: string): Promise<void> {
   await db.batch([
     db.delete(sessions).where(eq(sessions.memberId, me.id)),
     db.delete(captures).where(eq(captures.memberId, me.id)),
-    db.delete(deviceKeys).where(eq(deviceKeys.memberId, me.id)),
+    db.delete(bankConnections).where(eq(bankConnections.memberId, me.id)),
     db
       .update(members)
       .set({ name: 'Ex-membro', email: `removido-${me.id}@removido.invalid`, passwordHash: null, authUserId: null })

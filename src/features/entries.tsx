@@ -164,7 +164,7 @@ function useQuickAdd() {
 type QuickAdd = ReturnType<typeof useQuickAdd>;
 type DraftQueue = Pick<QuickAdd, 'items' | 'busy' | 'discard' | 'discardAll' | 'edit' | 'confirm' | 'confirmAll'>;
 
-// Purchases read from phone notifications that need a look before they count.
+// Purchases received from the bank that need a look before they count.
 function useCaptureQueue(): DraftQueue {
   const { changed } = useAppData();
   const actions = useEntryActions();
@@ -240,7 +240,7 @@ function DraftCard({ item, q, lookups, wide }: { item: DraftItem; q: DraftQueue;
   const fields = draftFields(draft, lookups);
   const header = (
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-      <Ionicons name={draft.captureId ? 'phone-portrait-outline' : 'sparkles-outline'} size={15} color={c.primaryText} />
+      <Ionicons name={draft.captureId ? 'card-outline' : 'sparkles-outline'} size={15} color={c.primaryText} />
       <Txt size={13} weight={700} color={c.primaryText}>
         {draft.captureId ? 'Compra recebida' : 'Confirme o lançamento'}
       </Txt>
@@ -308,7 +308,7 @@ function DraftCard({ item, q, lookups, wide }: { item: DraftItem; q: DraftQueue;
           {draft.rawText}
         </Txt>
       )}
-      {draft.duplicateOf && <Note tone="warn">Parece ser “{draft.duplicateOf}”, que já está lançado com esse valor.</Note>}
+      {draft.duplicateOf && <Note tone="warn">Parece ser “{draft.duplicateOf}”, que já está lançado.</Note>}
       {pending && <Note tone="warn">Falta: {missing.join(', ')}. Toque em Editar</Note>}
       <ErrorNote>{item.error}</ErrorNote>
       {buttons}
@@ -577,8 +577,8 @@ function ExpenseMarks({ expense: e }: { expense: Expense }) {
       {e.settledPlan ? <Tag tone="ok">parcelamento quitado</Tag> : null}
       {e.purchasedOn && e.purchasedOn.slice(0, 7) !== e.billingMonth.slice(0, 7) ? <Tag>{`compra ${formatShortDate(e.purchasedOn)}`}</Tag> : null}
       {e.recurringExpenseId ? <Ionicons name="repeat" size={14} color={c.text3} /> : null}
-      {e.source === 'notificacao' ? (
-        <Ionicons name="phone-portrait-outline" size={13} color={c.text3} accessibilityLabel="Lançado pela notificação do celular" />
+      {e.source === 'banco' ? (
+        <Ionicons name="sync-outline" size={13} color={c.text3} accessibilityLabel="Veio do banco" />
       ) : null}
     </>
   );
@@ -701,7 +701,7 @@ function MonthStats({
 
 export function MobileEntries() {
   const c = useColors();
-  const { lookups, lookupsError, month, shiftMonth } = useAppData();
+  const { lookups, lookupsError, month, shiftMonth, bankProblems } = useAppData();
   const { data, error } = useRemote<MonthEntries>(`/entries?month=${month}`);
   const q = useQuickAdd();
   const received = useCaptureQueue();
@@ -784,6 +784,9 @@ export function MobileEntries() {
       <Screen>
         <MonthSwitcher month={month} onShift={shiftMonth} />
         <QuickAddInput q={q} />
+        {bankProblems.map((problem) => (
+          <ErrorNote key={problem}>{problem}</ErrorNote>
+        ))}
         <DraftList q={q} lookups={lookups} />
         <DraftList q={received} lookups={lookups} />
 
@@ -1010,7 +1013,7 @@ function SkeletonRows({ columns }: { columns: Column[] }) {
 
 export function DesktopEntries() {
   const c = useColors();
-  const { lookups, month } = useAppData();
+  const { lookups, month, bankProblems } = useAppData();
   const desktop = useDesktop();
   const actions = useEntryActions();
   const { data, error } = useRemote<MonthEntries>(`/entries?month=${month}`);
@@ -1115,6 +1118,9 @@ export function DesktopEntries() {
   return (
     <DesktopPage title="Lançamentos" footer={footer}>
       <QuickAddInput q={q} wide />
+      {bankProblems.map((problem) => (
+        <ErrorNote key={problem}>{problem}</ErrorNote>
+      ))}
       {lookups && <DraftList q={q} lookups={lookups} wide />}
       {lookups && <DraftList q={received} lookups={lookups} wide />}
 

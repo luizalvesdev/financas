@@ -1,0 +1,328 @@
+// Purchases received from the bank, end to end, with the real AI and a fake Pluggy started here.
+//   BASE_URL=http://localhost:8081 node --test scripts/bank.test.mjs
+// The server under test needs PLUGGY_API_URL=http://localhost:9099 and any BANK_SECRET_KEY.
+// It registers throwaway accounts (@example.test) and deletes them at the end.
+// Note: the API writes to whatever database that server is configured with.
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
+import { after, before, describe, test } from 'node:test';
+
+const BASE = (process.env.BASE_URL ?? 'http://localhost:8081').replace(/\/$/, '');
+const RUN = Math.random().toString(36).slice(2, 8);
+const PASSWORD = 'senha-de-teste-123';
+const brazil = (date) => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(date);
+const dayAgo = (n) => brazil(new Date(Date.now() - n * 86_400_000));
+const TODAY = dayAgo(0);
+const MONTH = TODAY.slice(0, 7);
+
+async function api(method, path, { token, body } = {}) {
+  const response = await fetch(`${BASE}/api/${path}`, {
+    method,
+    headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await response.text();
+  let data = text;
+  try {
+    data = JSON.parse(text);
+  } catch {}
+  return { status: response.status, data, text };
+}
+
+async function signUp(label) {
+  const res = await api('POST', 'auth/register', {
+    body: { name: `Teste ${label}`, email: `bank-${RUN}-${label}@example.test`, password: PASSWORD },
+  });
+  assert.equal(res.status, 201, res.text);
+  return { token: res.data.token, member: res.data.member };
+}
+
+const access = { clientId: randomUUID(), clientSecret: `pluggy_sk_${RUN}`, itemId: randomUUID() };
+const card = randomUUID();
+const checking = randomUUID();
+const fake = { secretExpired: false, status: 'UPDATED', down: false, transactions: [], pageSize: 500, reads: 0 };
+
+const pluggy = createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://localhost');
+  const reply = (status, data) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(data));
+  if (fake.down) return reply(500, {});
+  if (url.pathname === '/auth') {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const { clientId, clientSecret } = JSON.parse(raw);
+    if (fake.secretExpired) return reply(401, { codeDescription: 'CLIENT_SECRET_EXPIRED' });
+    if (clientId !== access.clientId || clientSecret !== access.clientSecret) return reply(401, { codeDescription: 'CLIENT_KEYS_UNAUTHORIZED' });
+    return reply(200, { apiKey: 'key' });
+  }
+  if (req.headers['x-api-key'] !== 'key') return reply(403, {});
+  if (url.pathname.startsWith('/items/')) {
+    if (!url.pathname.endsWith(access.itemId)) return reply(404, { codeDescription: 'ITEM_NOT_FOUND' });
+    return reply(200, { id: access.itemId, status: fake.status, lastUpdatedAt: new Date().toISOString() });
+  }
+  if (url.pathname === '/accounts') {
+    return reply(200, { results: [{ id: card, type: 'CREDIT', number: '1234' }, { id: checking, type: 'BANK', number: '0001/12345-0' }] });
+  }
+  if (url.pathname === '/v2/transactions') {
+    fake.reads++;
+    const accountId = url.searchParams.get('accountId');
+    const from = url.searchParams.get('dateFrom');
+    const start = Number(url.searchParams.get('after') ?? 0);
+    const all = fake.transactions.filter((t) => t.accountId === accountId && t.date.slice(0, 10) >= from);
+    const end = start + fake.pageSize;
+    return reply(200, {
+      results: all.slice(start, end),
+      next: end < all.length ? `?accountId=${accountId}&dateFrom=${from}&after=${end}` : null,
+    });
+  }
+  return reply(404, {});
+});
+
+const purchase = (description, amount, extra = {}) => ({
+  id: randomUUID(),
+  providerId: randomUUID(),
+  accountId: card,
+  description,
+  amount,
+  currencyCode: 'BRL',
+  date: `${TODAY}T00:00:00.000Z`,
+  type: 'DEBIT',
+  status: 'PENDING',
+  operationType: 'OUTROS',
+  creditCardMetadata: { cardNumber: '1234' },
+  ...extra,
+});
+
+describe('purchases from the bank', () => {
+  let A, B, nubank, virtual, connectionId;
+  const connect = (token, body = {}) =>
+    api('POST', 'bank', { token, body: { name: 'Nubank', accountId: nubank, startsOn: TODAY, ...access, ...body } });
+  // The server does not read the same bank twice in a few seconds; renewing the access clears that.
+  const sync = async () => {
+    assert.equal((await connect(A.token)).status, 201);
+    const res = await api('POST', 'bank/sync', { token: A.token, body: {} });
+    assert.equal(res.status, 200, res.text);
+    return res.data;
+  };
+  const arrive = (...transactions) => {
+    fake.transactions.push(...transactions);
+    return sync();
+  };
+  const expenses = async () => (await api('GET', `entries?month=${MONTH}`, { token: A.token })).data.expenses;
+  const pending = async () => (await api('GET', 'captures/pending', { token: A.token })).data;
+  const summary = ({ entered, review }) => ({ entered, review });
+
+  before(async () => {
+    await new Promise((resolve) => pluggy.listen(9099, resolve));
+    A = await signUp('a');
+    B = await signUp('b');
+    const account = (name) => api('POST', 'accounts', { token: A.token, body: { name, ownerMemberId: A.member.id, closingDay: null } });
+    nubank = (await account('Nubank')).data.id;
+    virtual = (await account('Nubank PJ')).data.id;
+    const patch = await api('PATCH', `accounts/${virtual}`, { token: A.token, body: { cardEndings: ['9876'] } });
+    assert.equal(patch.status, 204, patch.text);
+  });
+
+  after(async () => {
+    for (const u of [A, B]) if (u) await api('POST', 'auth/delete-account', { token: u.token, body: { password: PASSWORD } });
+    pluggy.closeAllConnections();
+    pluggy.close();
+  });
+
+  test('wrong access is refused with a reason, and the secret never comes back', async () => {
+    assert.equal((await connect(A.token, { clientSecret: 'outro-segredo' })).status, 422);
+    assert.match((await connect(A.token, { itemId: randomUUID() })).text, /Item ID/);
+    assert.equal((await connect(A.token, { accountId: randomUUID() })).status >= 400, true);
+    const ok = await connect(A.token);
+    assert.equal(ok.status, 201, ok.text);
+    connectionId = ok.data.id;
+    const list = await api('GET', 'bank', { token: A.token });
+    assert.equal(list.data.length, 1);
+    assert.ok(!list.text.includes(access.clientSecret) && !list.text.includes('lientSecret'), list.text);
+  });
+
+  test('a purchase becomes an expense on the default card, once', async () => {
+    assert.deepEqual(summary(await arrive(purchase('SUPERMERCADO BOM PRECO', 47.9))), { entered: 1, review: 0 });
+    const [e] = await expenses();
+    assert.equal(e.amountCents, 4790);
+    assert.equal(e.accountId, nubank);
+    assert.equal(e.paymentMethod, 'credito');
+    assert.equal(e.memberId, A.member.id);
+    assert.equal(e.source, 'banco');
+    assert.equal(e.spentOn, TODAY);
+    assert.equal(e.paid, false);
+    assert.deepEqual(summary(await sync()), { entered: 0, review: 0 });
+    assert.equal((await expenses()).length, 1);
+  });
+
+  test('two apps opened together read the bank once', async () => {
+    fake.transactions.push(purchase('DROGARIA SAO PAULO', 23.1));
+    await connect(A.token);
+    await Promise.all([1, 2, 3].map(() => api('POST', 'bank/sync', { token: A.token, body: {} })));
+    assert.equal((await expenses()).filter((e) => e.amountCents === 2310).length, 1);
+  });
+
+  test('a known card ending wins over the default card', async () => {
+    await arrive(purchase('UBER *TRIP', 31, { creditCardMetadata: { cardNumber: '5555 **** **** 9876' } }));
+    assert.equal((await expenses()).find((e) => e.amountCents === 3100).accountId, virtual);
+  });
+
+  test('installments become one plan', async () => {
+    const part = (n) =>
+      purchase(`FARMACIA PAGUE MENOS ${n}/3`, 100, { creditCardMetadata: { installmentNumber: n, totalInstallments: 3, purchaseDate: `${TODAY}T03:00:00.000Z` } });
+    assert.deepEqual(summary(await arrive(part(1), part(2), part(3))), { entered: 1, review: 0 });
+    const plans = (await api('GET', 'installments', { token: A.token })).data;
+    assert.equal(plans.length, 1);
+    assert.equal(plans[0].installmentsCount, 3);
+    assert.equal(plans[0].installmentCents, 10000);
+  });
+
+  test('from a bank account, only debit card purchases count', async () => {
+    const result = await arrive(
+      purchase('PADARIA REAL', -12.5, { accountId: checking, operationType: 'CARTAO', creditCardMetadata: null }),
+      purchase('PIX ENVIADO MARIA', -500, { accountId: checking, operationType: 'PIX', creditCardMetadata: null }),
+    );
+    assert.deepEqual(summary(result), { entered: 1, review: 0 });
+    const e = (await expenses()).find((x) => x.amountCents === 1250);
+    assert.equal(e.paymentMethod, 'debito');
+    assert.equal(e.paid, true);
+  });
+
+  test('what is not a new purchase does not become an expense', async () => {
+    const count = (await expenses()).length;
+    const result = await arrive(
+      purchase('Pagamento recebido', -1234.56, { type: 'CREDIT', operationType: 'PAGAMENTO_FATURA' }),
+      purchase('Estorno de SUPERMERCADO', -47.9, { type: 'CREDIT', operationType: 'ESTORNO' }),
+      purchase('ANUIDADE', 30, { operationType: 'TARIFA' }),
+      purchase('CINEMA ANTIGO', 44, { date: `${dayAgo(3)}T00:00:00.000Z` }),
+    );
+    assert.deepEqual(summary(result), { entered: 0, review: 0 });
+    assert.equal((await expenses()).length, count);
+  });
+
+  test('a purchase restated by the bank under another id is the same purchase', async () => {
+    const old = purchase('POSTO IPIRANGA', 150);
+    await arrive(old);
+    fake.transactions.splice(fake.transactions.indexOf(old), 1);
+    assert.deepEqual(summary(await arrive({ ...old, id: randomUUID(), providerId: randomUUID() })), { entered: 0, review: 0 });
+    assert.equal((await expenses()).filter((e) => e.amountCents === 15000).length, 1);
+    // Same shop with another amount: it can be the same one, so the person decides.
+    const adjusted = fake.transactions.pop();
+    assert.deepEqual(summary(await arrive({ ...adjusted, id: randomUUID(), providerId: randomUUID(), amount: 152 })), { entered: 0, review: 1 });
+    const [draft] = await pending();
+    assert.match(draft.duplicateOf, /IPIRANGA/);
+    assert.equal((await api('DELETE', `captures/${draft.captureId}`, { token: A.token })).status, 204);
+    assert.deepEqual(summary(await sync()), { entered: 0, review: 0 }, 'a dismissed purchase does not come back');
+  });
+
+  test('an amount already entered by hand waits for review, and is confirmed only once', async () => {
+    const { categories } = (await api('GET', 'lookups', { token: A.token })).data;
+    const entry = {
+      description: 'Netflix',
+      amountCents: 5990,
+      spentOn: TODAY,
+      categoryId: categories[0].id,
+      paymentMethod: 'credito',
+      accountId: nubank,
+      memberId: A.member.id,
+      paid: false,
+    };
+    assert.equal((await api('POST', 'expenses', { token: A.token, body: { ...entry, recurring: true } })).status, 201);
+    assert.deepEqual(summary(await arrive(purchase('NETFLIX.COM', 59.9))), { entered: 0, review: 1 });
+    const [draft] = await pending();
+    assert.equal(draft.duplicateOf, 'Netflix');
+
+    const body = { ...entry, rawText: draft.rawText, captureId: draft.captureId };
+    const lookupsB = (await api('GET', 'lookups', { token: B.token })).data;
+    const stolen = await api('POST', 'expenses', {
+      token: B.token,
+      body: { ...body, accountId: null, memberId: B.member.id, categoryId: lookupsB.categories[0].id },
+    });
+    assert.equal(stolen.status, 409, 'B must not confirm a purchase of A');
+    assert.equal((await api('DELETE', `captures/${draft.captureId}`, { token: B.token })).status, 404);
+    assert.equal((await api('POST', 'expenses', { token: A.token, body })).status, 201);
+    assert.equal((await api('POST', 'expenses', { token: A.token, body })).status, 409);
+    assert.equal((await pending()).length, 0);
+  });
+
+  test('a shop the AI cannot classify waits for review, then is remembered', async () => {
+    assert.deepEqual(summary(await arrive(purchase('XKZ 8841', 12))), { entered: 0, review: 1 });
+    const [draft] = await pending();
+    assert.equal(draft.amountCents, 1200);
+    assert.equal(draft.categoryId, null);
+    const { categories } = (await api('GET', 'lookups', { token: A.token })).data;
+    const category = categories.find((c) => c.name === 'Lazer').id;
+    const saved = await api('POST', 'expenses', {
+      token: A.token,
+      body: {
+        description: 'Fliperama',
+        amountCents: 1200,
+        spentOn: draft.date,
+        categoryId: category,
+        paymentMethod: 'credito',
+        accountId: nubank,
+        memberId: A.member.id,
+        paid: false,
+        captureId: draft.captureId,
+        rawText: draft.rawText,
+      },
+    });
+    assert.equal(saved.status, 201, saved.text);
+    assert.deepEqual(summary(await arrive(purchase('XKZ 8841', 13))), { entered: 1, review: 0 });
+    const again = (await expenses()).find((e) => e.amountCents === 1300);
+    assert.equal(again.description, 'Fliperama');
+    assert.equal(again.categoryId, category);
+  });
+
+  test('a foreign purchase without its amount in reais waits for review', async () => {
+    assert.deepEqual(summary(await arrive(purchase('OPENAI CHATGPT', 20, { currencyCode: 'USD' }))), { entered: 0, review: 1 });
+    const [draft] = await pending();
+    assert.equal(draft.amountCents, null);
+    await api('DELETE', `captures/${draft.captureId}`, { token: A.token });
+  });
+
+  test('many purchases arrive over several calls, across pages', async () => {
+    fake.pageSize = 4;
+    const count = (await expenses()).length;
+    fake.transactions.push(...Array.from({ length: 19 }, (_, i) => purchase('SUPERMERCADO BOM PRECO', 200 + i)));
+    await connect(A.token);
+    let calls = 0;
+    for (let more = true; more; calls++) more = (await api('POST', 'bank/sync', { token: A.token, body: {} })).data.more;
+    assert.equal(calls, 3);
+    assert.equal((await expenses()).length, count + 19);
+    fake.pageSize = 500;
+  });
+
+  test('a problem with the bank is told to its owner and clears by itself', async () => {
+    const problem = async (change, message) => {
+      Object.assign(fake, change);
+      await api('DELETE', `bank/${connectionId}`, { token: A.token });
+      Object.assign(fake, { secretExpired: false, status: 'UPDATED', down: false });
+      connectionId = (await connect(A.token)).data.id;
+      Object.assign(fake, change);
+      const { data } = await api('POST', 'bank/sync', { token: A.token, body: {} });
+      assert.match(data.problems[0], message);
+      Object.assign(fake, { secretExpired: false, status: 'UPDATED', down: false });
+    };
+    await problem({ secretExpired: true }, /Secret do Pluggy venceu/);
+    await problem({ status: 'LOGIN_ERROR' }, /autorize de novo/);
+    await problem({ down: true }, /não respondeu/);
+    const count = (await expenses()).length;
+    assert.deepEqual(await sync(), { entered: 0, review: 0, more: false, problems: [] });
+    assert.equal((await expenses()).length, count, 'connecting the same bank again brings nothing twice');
+  });
+
+  test('a bank connection belongs to one person', async () => {
+    assert.equal((await api('GET', 'bank')).status, 401);
+    assert.equal((await api('POST', 'bank/sync', { body: {} })).status, 401);
+    assert.equal((await api('GET', 'bank', { token: B.token })).data.length, 0);
+    assert.equal((await api('GET', 'captures', { token: B.token })).data.length, 0);
+    const reads = fake.reads;
+    await connect(A.token);
+    assert.deepEqual((await api('POST', 'bank/sync', { token: B.token, body: { force: true } })).data, { entered: 0, review: 0, more: false, problems: [] });
+    assert.equal(fake.reads, reads, 'B does not read the bank of A');
+    assert.equal((await api('DELETE', `bank/${connectionId}`, { token: B.token })).status, 404);
+    assert.equal((await api('DELETE', `bank/${connectionId}`, { token: A.token })).status, 204);
+    assert.equal((await api('GET', 'bank', { token: A.token })).data.length, 0);
+  });
+});

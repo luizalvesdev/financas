@@ -8,7 +8,8 @@ import { api } from './api';
 
 // Someone else may have entered something meanwhile, so coming back to the app reloads the screens.
 const STALE_AFTER_MS = 15_000;
-const MAX_SYNC_ROUNDS = 20;
+// Each round is one short step. Enough for several banks and a first read with many purchases.
+const MAX_SYNC_ROUNDS = 60;
 
 type AppData = {
   lookups: Lookups | null;
@@ -34,14 +35,16 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
   const [bankProblems, setBankProblems] = useState<string[]>([]);
 
   const syncBanks = useCallback(async (force = false) => {
-    const total: BankSync = { entered: 0, review: 0, more: true, holdings: false, problems: [] };
+    const total: BankSync = { entered: 0, review: 0, more: true, holdings: false, problems: [], unfinished: [] };
     try {
       for (let round = 0; total.more && round < MAX_SYNC_ROUNDS; round++) {
         const result = await api<BankSync>('/bank/sync', { method: 'POST', body: { force: force && round === 0 } });
         total.entered += result.entered;
         total.review += result.review;
         total.more = result.more;
+        total.holdings ||= result.holdings;
         total.problems = result.problems;
+        total.unfinished = result.unfinished;
         setBankProblems(result.problems);
         if (result.entered + result.review > 0 || result.holdings) setVersion((v) => v + 1);
       }

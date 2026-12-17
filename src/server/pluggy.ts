@@ -1,11 +1,12 @@
 import { TIME_ZONE } from '@/shared/dates';
-import type { HoldingKind } from '@/shared/types';
+import type { BankAccount, BankHolding, BankPurchase, BankReading, HoldingKind } from '@/shared/types';
 
 const MAX_PAGES = 10;
+// Calls to Pluggy in one step of a read, besides the one that opens the access. See the note in bank.ts.
+const CALLS_PER_STEP = 5;
 
 export type PluggyAccess = { clientId: string; clientSecret: string; itemId: string };
 
-type Account = { id: string; type: 'BANK' | 'CREDIT'; number: string | null };
 type Item = { status: string; lastUpdatedAt?: string | null; error?: { code?: string } | null };
 type Transaction = {
   id: string;
@@ -47,34 +48,6 @@ type Investment = {
   status?: string | null;
 };
 
-export type BankHolding = {
-  kind: HoldingKind;
-  name: string;
-  code: string | null;
-  issuer: string | null;
-  rate: string | null;
-  quantity: number | null;
-  valueCents: number | null;
-  investedCents: number | null;
-  dueOn: string | null;
-  valuedOn: string | null;
-};
-
-export type BankPurchase = {
-  // Pluggy's own id changes when a card bill closes; the bank's id does not, when there is one.
-  key: string;
-  text: string;
-  merchant: string;
-  // Null when the bank only reports the amount in another currency.
-  amountCents: number | null;
-  // What each installment costs, or the whole amount when there are none.
-  chargeCents: number | null;
-  installments: number | null;
-  purchasedOn: string;
-  paymentMethod: 'credito' | 'debito';
-  cardEnding: string | null;
-};
-
 // Something the person has to fix. The message is shown to them.
 export class BankProblem extends Error {}
 
@@ -111,7 +84,7 @@ function dayOf(value: string): string {
 
 const NOT_PURCHASES = new Set(['PAGAMENTO', 'PAGAMENTO_FATURA', 'TARIFA', 'OPERACOES_CREDITO_CONTRATADAS_CARTAO', 'ESTORNO', 'CASHBACK']);
 
-function readPurchase(t: Transaction, account: Account): BankPurchase | null {
+function readPurchase(t: Transaction, account: BankAccount): BankPurchase | null {
   if (t.type !== 'DEBIT') return null;
   const credit = account.type === 'CREDIT';
   // A credit card charge is positive. From a bank account only debit card purchases count, not pix or bills.
@@ -191,57 +164,81 @@ function readHolding(i: Investment): BankHolding | null {
   };
 }
 
-async function openItem(access: PluggyAccess) {
+type Get = <T>(path: string) => Promise<{ status: number; data: T }>;
+
+async function open(access: PluggyAccess): Promise<Get> {
   const headers = { 'X-API-KEY': await createApiKey(access) };
-  const get = <T>(path: string) => call<T>(path, { headers });
-  // Every page of a list. Each one tells the query of the next.
-  const getAll = async <T>(path: string, query: string) => {
-    const all: T[] = [];
-    let next: string | null = query;
-    for (let page = 0; next; page++) {
-      if (page === MAX_PAGES) throw new Error(`Too many pages on Pluggy ${path}`);
-      const { status, data }: { status: number; data: { results?: T[]; next?: string | null } } = await get(`${path}${next}`);
-      if (status !== 200 || !data.results) throw new Error(`Pluggy ${path} answered ${status}`);
-      all.push(...data.results);
-      next = data.next ?? null;
-    }
-    return all;
-  };
-  const [item, accounts] = await Promise.all([
-    get<Item>(`/items/${access.itemId}`),
-    get<{ results?: Account[] }>(`/accounts?itemId=${access.itemId}`),
-  ]);
+  return (path) => call(path, { headers });
+}
+
+async function readItem(get: Get, itemId: string) {
+  const [item, accounts] = await Promise.all([get<Item>(`/items/${itemId}`), get<{ results?: BankAccount[] }>(`/accounts?itemId=${itemId}`)]);
   if (item.status !== 200) throw new BankProblem('O Pluggy não encontrou esse Item ID. Copie de novo em Conexões na API.');
   // An expired authorization answers with empty lists, so it has to be told apart from "no purchases".
   if (item.data.status === 'LOGIN_ERROR') {
     throw new BankProblem('A autorização do banco no Pluggy venceu ou foi cancelada. Entre no Meu Pluggy e autorize de novo.');
   }
   if (accounts.status !== 200 || !accounts.data.results) throw new Error(`Pluggy accounts answered ${accounts.status}`);
-  return { getAll, accounts: accounts.data.results, readAt: item.data.lastUpdatedAt ? new Date(item.data.lastUpdatedAt) : null };
+  return { accounts: accounts.data.results, readAt: item.data.lastUpdatedAt ?? null };
 }
 
 export async function checkAccess(access: PluggyAccess): Promise<void> {
-  const { accounts } = await openItem(access);
+  const { accounts } = await readItem(await open(access), access.itemId);
   if (!accounts.length) throw new BankProblem('Essa conexão do Pluggy ainda não tem nenhuma conta ou cartão.');
 }
 
-// `holdings` is null when the bank did not share the investments this time: what was read before stays.
-export async function readBank(
-  access: PluggyAccess,
-  from: string,
-): Promise<{ purchases: BankPurchase[]; holdings: BankHolding[] | null; readAt: Date | null }> {
-  const { getAll, accounts, readAt } = await openItem(access);
-  const purchases = new Map<string, BankPurchase>();
-  for (const account of accounts) {
-    for (const transaction of await getAll<Transaction>('/v2/transactions', `?accountId=${account.id}&dateFrom=${from}`)) {
-      const purchase = readPurchase(transaction, account);
-      if (purchase) purchases.set(purchase.key, purchase);
+async function readPage<T>(get: Get, path: string, { query, page }: BankReading['todo'][number]) {
+  if (page >= MAX_PAGES) throw new Error(`Too many pages on Pluggy ${path}`);
+  // Each page tells the query of the next.
+  const { status, data } = await get<{ results?: T[]; next?: string | null }>(`${path}${query}`);
+  if (status !== 200 || !data.results) throw new Error(`Pluggy ${path} answered ${status}`);
+  return { results: data.results, next: data.next ? [{ query: data.next, page: page + 1 }] : [] };
+}
+
+// Does the next step of a read, or the first one. It is over when nothing is left in `todo`.
+export async function readMore(access: PluggyAccess, reading: BankReading | null, from: string): Promise<BankReading> {
+  const get = await open(access);
+  let calls = CALLS_PER_STEP;
+  let now = reading;
+  if (!now) {
+    const { accounts, readAt } = await readItem(get, access.itemId);
+    calls -= 2;
+    now = {
+      startedAt: new Date().toISOString(),
+      readAt,
+      todo: [
+        ...accounts.map(({ id, type, number }) => ({ account: { id, type, number }, query: `?accountId=${id}&dateFrom=${from}`, page: 0 })),
+        { account: null, query: `?itemId=${access.itemId}`, page: 0 },
+      ],
+      purchases: [],
+      holdings: [],
+    };
+  }
+  const purchases = new Map(now.purchases.map((p) => [p.key, p]));
+  let { holdings } = now;
+  const todo = [...now.todo];
+  for (; todo.length && calls > 0; calls--) {
+    const part = todo[0];
+    const { account } = part;
+    if (account) {
+      const { results, next } = await readPage<Transaction>(get, '/v2/transactions', part);
+      for (const transaction of results) {
+        const purchase = readPurchase(transaction, account);
+        if (purchase) purchases.set(purchase.key, purchase);
+      }
+      todo.splice(0, 1, ...next.map((n) => ({ account, ...n })));
+      continue;
+    }
+    try {
+      const { results, next } = await readPage<Investment>(get, '/v2/investments', part);
+      holdings = [...(holdings ?? []), ...results.map(readHolding).filter((h) => h !== null)];
+      todo.splice(0, 1, ...next.map((n) => ({ account, ...n })));
+    } catch (error) {
+      // The purchases must arrive even if this part fails.
+      console.error('Investments not read', error);
+      holdings = null;
+      todo.shift();
     }
   }
-  // The purchases must arrive even if this part fails.
-  const holdings = await getAll<Investment>('/v2/investments', `?itemId=${access.itemId}`).catch((error: unknown) => {
-    console.error('Investments not read', error);
-    return null;
-  });
-  return { purchases: [...purchases.values()], holdings: holdings && holdings.map(readHolding).filter((h) => h !== null), readAt };
+  return { ...now, todo, purchases: [...purchases.values()], holdings };
 }

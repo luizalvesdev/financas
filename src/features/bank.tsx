@@ -36,6 +36,7 @@ const STATUS: Record<CaptureStatus, { label: string; tone: 'ok' | 'warn' | undef
   revisar: { label: 'para conferir', tone: 'warn' },
   ignorado: { label: 'não é compra', tone: undefined },
   descartado: { label: 'descartado', tone: undefined },
+  recebido: { label: 'chegando', tone: undefined },
 };
 
 function when(iso: string): string {
@@ -152,7 +153,10 @@ export function BankCard({ lookups }: { lookups: Lookups }) {
     setActionError(null);
     const total = await syncBanks(true);
     if (!total) setActionError('Não consegui buscar as compras, tente de novo');
-    else if (!total.problems.length) {
+    else if (total.more || total.unfinished.length) {
+      const names = total.unfinished.join(', ');
+      setActionError(`A leitura ainda não terminou${names && `: ${names}`}. O app tenta de novo em alguns minutos.`);
+    } else if (!total.problems.length) {
       const count = total.entered + total.review;
       setResult(
         count === 0

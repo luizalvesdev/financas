@@ -3,8 +3,20 @@ import type { BatchItem } from 'drizzle-orm/batch';
 import { StatusError } from 'expo-server';
 
 import { accounts, bankConnections, captures, expenses, holdings } from '@/db/schema';
-import { monthEnd, monthOf, monthStart, shiftDay, today } from '@/shared/dates';
-import type { BankConnection, BankPurchase, BankReading, BankSync, Capture, Draft, ExpenseInput, Holding, Lookups, Portfolio } from '@/shared/types';
+import { addMonths, monthEnd, monthOf, monthStart, shiftDay, today } from '@/shared/dates';
+import {
+  type BankConnection,
+  type BankPurchase,
+  type BankReading,
+  type BankSync,
+  type Capture,
+  type Draft,
+  type ExpenseInput,
+  type Holding,
+  isFixedIncome,
+  type Lookups,
+  type Portfolio,
+} from '@/shared/types';
 
 import { describeShops, type Shop } from './ai';
 import type { Me } from './auth';
@@ -81,6 +93,7 @@ export async function listConnections(me: Me): Promise<BankConnection[]> {
       name: bankConnections.name,
       accountId: bankConnections.accountId,
       inPortfolio: bankConnections.inPortfolio,
+      holdsReserve: bankConnections.holdsReserve,
       bankReadAt: bankConnections.bankReadAt,
       syncedAt: bankConnections.syncedAt,
       error: bankConnections.error,
@@ -91,7 +104,7 @@ export async function listConnections(me: Me): Promise<BankConnection[]> {
   return rows.map((r) => ({ ...r, bankReadAt: r.bankReadAt?.toISOString() ?? null, syncedAt: r.syncedAt?.toISOString() ?? null }));
 }
 
-export async function updateConnection(me: Me, id: string, changes: { inPortfolio: boolean }): Promise<void> {
+export async function updateConnection(me: Me, id: string, changes: { inPortfolio?: boolean; holdsReserve?: boolean }): Promise<void> {
   const rows = await getDb()
     .update(bankConnections)
     .set(changes)
@@ -507,29 +520,47 @@ export async function listRecent(me: Me): Promise<Capture[]> {
   return rows.map((r) => ({ ...r, createdAt: r.createdAt.toISOString() }));
 }
 
+const SPEND_MONTHS = 3;
+
 // Savings kept as many small deposits come as one line per deposit, so equal ones are added up.
 export async function portfolio(me: Me): Promise<Portfolio> {
   const db = getDb();
-  const [connections, rows] = await db.batch([
+  const thisMonth = monthOf(today());
+  const [connections, rows, months] = await db.batch([
     db
       .select({ id: bankConnections.id })
       .from(bankConnections)
       .where(and(eq(bankConnections.householdId, me.householdId), eq(bankConnections.inPortfolio, true)))
       .limit(1),
     db
-      .select({ holding: holdings, bank: bankConnections.name, memberId: bankConnections.memberId })
+      .select({ holding: holdings, bank: bankConnections.name, memberId: bankConnections.memberId, holdsReserve: bankConnections.holdsReserve })
       .from(holdings)
       .innerJoin(bankConnections, eq(bankConnections.id, holdings.connectionId))
       .where(and(eq(holdings.householdId, me.householdId), eq(bankConnections.inPortfolio, true))),
+    db
+      .select({ cents: sql<string>`sum(${expenses.amountCents})` })
+      .from(expenses)
+      .where(
+        and(
+          eq(expenses.householdId, me.householdId),
+          isNull(expenses.deletedAt),
+          gte(expenses.billingMonth, monthStart(addMonths(thisMonth, -SPEND_MONTHS))),
+          lt(expenses.billingMonth, monthStart(thisMonth)),
+        ),
+      )
+      .groupBy(expenses.billingMonth),
   ]);
   const groups = new Map<string, Holding>();
   const add = (a: number | null, b: number | null) => (a === null || b === null ? null : a + b);
-  for (const { holding: h, bank, memberId } of rows) {
-    const key = JSON.stringify([h.connectionId, h.kind, h.name, h.code, h.issuer, h.rate, h.valueCents === null]);
+  for (const { holding: h, bank, memberId, holdsReserve } of rows) {
+    const fixed = isFixedIncome(h.kind);
+    // In fixed income each deposit has a code of its own.
+    const key = JSON.stringify([h.connectionId, h.kind, h.name, fixed ? null : h.code, h.issuer, h.rate, h.valueCents === null]);
     const same = groups.get(key);
     if (!same) {
       const { id, kind, name, issuer, rate, quantity, valueCents, investedCents, dueOn, valuedOn } = h;
-      groups.set(key, { id, memberId, bank, kind, name, issuer, rate, quantity, valueCents, investedCents, dueOn, valuedOn, positions: 1 });
+      const reserve = holdsReserve && fixed;
+      groups.set(key, { id, memberId, bank, kind, name, issuer, rate, quantity, valueCents, investedCents, dueOn, valuedOn, positions: 1, reserve });
       continue;
     }
     same.positions++;
@@ -542,5 +573,6 @@ export async function portfolio(me: Me): Promise<Portfolio> {
   return {
     connected: connections.length > 0,
     holdings: [...groups.values()].sort((a, b) => (b.valueCents ?? -1) - (a.valueCents ?? -1)),
+    monthlySpendCents: months.length ? Math.round(months.reduce((sum, m) => sum + Number(m.cents), 0) / months.length) : null,
   };
 }

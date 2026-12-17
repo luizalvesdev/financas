@@ -114,7 +114,12 @@ function readPurchase(t: Transaction, account: BankAccount): BankPurchase | null
 
 const EXCHANGE: Record<string, HoldingKind> = { REAL_ESTATE_FUND: 'fii', ETF: 'etf', ETF_FUND: 'etf', STOCK: 'acao', BDR: 'acao' };
 
+// On the exchange, what ends in 12 to 15 is a right or a receipt to new shares of a real estate fund.
+// Banks send them as stocks.
+const fundRight = (i: Investment) => (i.type === 'EQUITY' ? (i.code ?? i.name).trim().match(/^[A-Z]{4}1([2-5])$/)?.[1] : undefined);
+
 function kindOf(i: Investment): HoldingKind {
+  if (fundRight(i)) return 'fii';
   const known = EXCHANGE[i.subtype ?? ''];
   if (known) return known;
   if (i.type === 'ETF') return 'etf';
@@ -144,6 +149,19 @@ function rateOf(i: Investment): string | null {
 
 const toCents = (reais: number | null | undefined) => (reais || reais === 0 ? Math.round(reais * 100) : null);
 
+// "CDB - NU FINANCEIRA S.A. - SOCIEDADE DE CREDITO" as "CDB Nu Financeira". Any other name stays as it is.
+function nameOf(i: Investment): string {
+  const name = i.name.replace(/\s+/g, ' ').trim();
+  const right = fundRight(i);
+  if (right) return `${name} (${right === '2' ? 'direito de subscrição' : 'recibo de subscrição'})`;
+  const [, paper, issuer] = (i.type === 'FIXED_INCOME' && name.match(/^([A-Z]{2,4}) - ([^a-z]+)$/)) || [];
+  if (!issuer) return name.slice(0, 200) || 'Sem nome';
+  const short = issuer.split(' - ')[0].replace(/\s+S[./]?\s?A\.?$/, '');
+  // Initials such as BTG stay in capitals.
+  const words = short.split(' ').map((w) => (/^[^AEIOU]+$/.test(w) ? w : w[0] + w.slice(1).toLowerCase()));
+  return `${paper} ${words.join(' ')}`.slice(0, 200);
+}
+
 function readHolding(i: Investment): BankHolding | null {
   // The balance is after taxes, the amount is before.
   const value = i.balance ?? i.amount ?? 0;
@@ -151,7 +169,7 @@ function readHolding(i: Investment): BankHolding | null {
   const real = !i.currencyCode || i.currencyCode === 'BRL';
   return {
     kind: kindOf(i),
-    name: i.name.replace(/\s+/g, ' ').trim().slice(0, 200) || 'Sem nome',
+    name: nameOf(i),
     code: i.code?.trim() || null,
     issuer: i.issuer?.trim() || null,
     rate: rateOf(i),

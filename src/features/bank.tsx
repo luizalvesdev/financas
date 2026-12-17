@@ -168,10 +168,10 @@ export function BankCard({ lookups }: { lookups: Lookups }) {
     setBusy(false);
   };
 
-  const setInPortfolio = async (bank: BankConnection, inPortfolio: boolean) => {
+  const update = async (bank: BankConnection, changes: Partial<Pick<BankConnection, 'inPortfolio' | 'holdsReserve'>>) => {
     setActionError(null);
     try {
-      await api(`/bank/${bank.id}`, { method: 'PATCH', body: { inPortfolio } });
+      await api(`/bank/${bank.id}`, { method: 'PATCH', body: changes });
       changed();
     } catch (e) {
       setActionError(e instanceof Error ? e.message : 'Erro ao salvar');
@@ -222,8 +222,16 @@ export function BankCard({ lookups }: { lookups: Lookups }) {
             label="Mostrar na carteira"
             hint="Desligue se o que está lá é só dinheiro guardado"
             value={bank.inPortfolio}
-            onChange={(on) => void setInPortfolio(bank, on)}
+            onChange={(inPortfolio) => void update(bank, { inPortfolio })}
           />
+          {bank.inPortfolio && (
+            <SwitchRow
+              label="Guarda a reserva de emergência"
+              hint="A renda fixa daqui conta como reserva, separada dos investimentos"
+              value={bank.holdsReserve}
+              onChange={(holdsReserve) => void update(bank, { holdsReserve })}
+            />
+          )}
           <ErrorNote>{bank.error}</ErrorNote>
         </View>
       ))}

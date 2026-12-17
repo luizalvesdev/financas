@@ -1,0 +1,1 @@
+ALTER TABLE "bank_connections" ADD COLUMN "holds_reserve" boolean DEFAULT false NOT NULL;

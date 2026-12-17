@@ -97,6 +97,8 @@ export const categories = pgTable(
     id: id(),
     householdId: householdId(),
     name: text('name').notNull(),
+    // What the household files here, in its own words, so the AI can follow it ("ração, brinquedos").
+    covers: text('covers'),
     archivedAt: timestamp('archived_at', { withTimezone: true }),
     createdAt: createdAt(),
   },

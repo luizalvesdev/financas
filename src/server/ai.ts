@@ -5,7 +5,7 @@ import { StatusError } from 'expo-server';
 import { z } from 'zod';
 
 import { isIsoDate, today } from '@/shared/dates';
-import type { Draft, Lookups, PaymentMethod } from '@/shared/types';
+import type { Category, Draft, Lookups, PaymentMethod } from '@/shared/types';
 
 // Anthropic API (Claude Haiku 5.5) when ANTHROPIC_API_KEY is set; otherwise the Bedrock API key
 // already used by the prospeccao project, whose AWS account only has Claude Haiku 4.5.
@@ -45,6 +45,19 @@ Regras:
 - Cartão de crédito citado ("no nubank", "no crédito") implica payment_method "credito", salvo se a frase disser pix ou débito.
 - "pf" e "pj" (pessoa física / jurídica) na frase, com ou sem nome, indicam o cartão/conta: "lanche pf manu" = conta "... PF ..." da Manu. Escolha a conta cujo nome combina (ex.: "Nubank PF Manu") e use o dono dela como member.
 - member é quem gastou ou recebeu. "do Luiz", "da Manu", "eu" (= quem está escrevendo) indicam a pessoa.`;
+
+// The notes go apart from the list of names: mixed into it, the model left plain cases like "uber" without a category.
+function describeCategories(categories: Category[]): string {
+  const list = `Categorias: ${categories.map((c) => c.name).join(', ')}`;
+  // Typed by the household: kept on one line, so a note cannot look like another part of the prompt.
+  const notes = categories.filter((c) => c.covers).map((c) => `- ${c.name}: ${c.covers?.replace(/\s+/g, ' ')}`);
+  if (!notes.length) return list;
+  return [
+    list,
+    'O que esta casa coloca em algumas categorias (vale mais que o nome da categoria e cobre itens parecidos; o que não combina com nenhuma nota segue normalmente para a categoria mais provável da lista):',
+    ...notes,
+  ].join('\n');
+}
 
 function buildSchema(lookups: Lookups) {
   const names = (items: { name: string }[]) => {
@@ -88,7 +101,7 @@ export async function parseEntry(text: string, lookups: Lookups): Promise<Draft>
     `Hoje: ${now} (${weekday(now)})`,
     `Quem está escrevendo: ${lookups.me.name}`,
     `Pessoas: ${lookups.members.map((m) => m.name).join(', ')}`,
-    `Categorias: ${activeCategories.map((c) => c.name).join(', ')}`,
+    describeCategories(activeCategories),
     `Cartões/contas: ${activeAccounts
       .map((a) => {
         const owner = lookups.members.find((m) => m.id === a.ownerMemberId)?.name;
@@ -173,7 +186,7 @@ export async function describeShops(shops: string[], lookups: Lookups): Promise<
     max_tokens: 2048,
     output_config: { ...effort, format: zodOutputFormat(schema) },
     system: SHOPS_SYSTEM,
-    messages: [{ role: 'user', content: `Categorias: ${names.join(', ')}\n\n<estabelecimentos>\n${list}\n</estabelecimentos>` }],
+    messages: [{ role: 'user', content: `${describeCategories(categories)}\n\n<estabelecimentos>\n${list}\n</estabelecimentos>` }],
   });
   const out = response.parsed_output;
   if (response.stop_reason === 'refusal' || !out) throw new Error('The model did not read the shops');

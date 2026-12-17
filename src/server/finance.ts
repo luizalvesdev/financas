@@ -75,6 +75,7 @@ export async function lookups(me: Me): Promise<Lookups> {
     categories: categoryRows.map((c) => ({
       id: c.id,
       name: c.name,
+      covers: c.covers,
       archived: c.archivedAt !== null,
       goalCents: goals.get(c.id) ?? null,
     })),
@@ -1259,7 +1260,7 @@ export async function createCategory(hid: string, name: string, goalCents: numbe
 export async function updateCategory(
   hid: string,
   id: string,
-  changes: { name?: string; archived?: boolean; goalCents?: number | null },
+  changes: { name?: string; covers?: string; archived?: boolean; goalCents?: number | null },
 ): Promise<void> {
   const db = getDb();
   const [category] = await db
@@ -1267,11 +1268,12 @@ export async function updateCategory(
     .from(categories)
     .where(and(eq(categories.id, id), eq(categories.householdId, hid)));
   if (!category) notFound();
-  if (changes.name !== undefined || changes.archived !== undefined) {
+  if (changes.name !== undefined || changes.covers !== undefined || changes.archived !== undefined) {
     await db
       .update(categories)
       .set({
         ...(changes.name !== undefined && { name: changes.name.trim() }),
+        ...(changes.covers !== undefined && { covers: changes.covers || null }),
         ...(changes.archived !== undefined && { archivedAt: changes.archived ? new Date() : null }),
       })
       .where(eq(categories.id, id));

@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, lte, notInArray, or, sql } from 'drizzle-orm';
 
 import { balanceResets, bankConnections, contributionGoals, holdings, investments, movements } from '@/db/schema';
-import { addMonths, monthEnd, monthOf, monthStart, today } from '@/shared/dates';
+import { monthEnd, monthOf, monthStart, today } from '@/shared/dates';
 import { type Contribution, type ContributionGoal, type Contributions, FIXED_INCOME, type HoldingKind, type Investment, isFixedIncome } from '@/shared/types';
 
 import { getDb } from './db';
@@ -89,24 +89,16 @@ type Rows = [
   { cents: string | null }[],
 ];
 
-// `carryCents`: what the banks and the goals take from the balance of the months before, besides what was typed.
+// `carryCents`: what the banks take from the balance of the months before, besides what was typed.
+// The goal never touches the balance: only money that was really invested leaves it.
 export function toContributions(month: string, typed: Investment[], rows: Rows): Contributions & { carryCents: number } {
   const [moved, bankMonths, typedMonths, goals, resets, [held]] = rows;
-  const current = monthOf(today());
   const bank = new Map(bankMonths.map((r) => [r.month, Number(r.cents)]));
   const hand = new Map(typedMonths.map((r) => [r.month, Number(r.cents)]));
-  const goalOf = (m: string) => goals.find((g) => monthOf(g.startsOn) <= m);
-  const doneIn = (m: string) => (bank.get(m) ?? 0) + (hand.get(m) ?? 0);
-  // The goal is set aside in the balance until the month is over. From then on, only what was invested counts.
-  const plannedIn = (m: string) => {
-    const goal = m >= current ? goalOf(m) : undefined;
-    return goal ? Math.max(doneIn(m), goal.fixedCents + goal.variableCents) : doneIn(m);
-  };
 
   const reset = resets[0]?.month ? monthOf(resets[0].month) : '';
   let carryCents = 0;
   for (const [m, cents] of bank) if (m > reset && m < month) carryCents += cents;
-  for (let m = current; m < month; m = addMonths(m, 1)) if (m > reset) carryCents += plannedIn(m) - doneIn(m);
 
   // An order can be filled in parts, which come as one purchase each.
   const items = new Map<string, Contribution>();
@@ -128,11 +120,10 @@ export function toContributions(month: string, typed: Investment[], rows: Rows):
       bank: null,
     }),
   );
-  const goal = goalOf(month);
+  const goal = goals.find((g) => monthOf(g.startsOn) <= month);
   return {
     items: [...typedItems, ...items.values()].sort((a, b) => b.date.localeCompare(a.date)),
-    doneCents: doneIn(month),
-    plannedCents: plannedIn(month),
+    doneCents: (bank.get(month) ?? 0) + (hand.get(month) ?? 0),
     goal: goal ? { fixedCents: goal.fixedCents, variableCents: goal.variableCents } : null,
     portfolioCents: held?.cents == null ? null : Number(held.cents),
     carryCents,

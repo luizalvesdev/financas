@@ -466,7 +466,7 @@ describe('purchases from the bank', () => {
       await sync();
       assert.deepEqual(await seen(), all, 'a second read repeats nothing');
 
-      // The goal leaves the balance while the month is open, or more if more was invested.
+      // Only what was invested leaves the balance, whether the goal is above or below it.
       const month = (await api('GET', `entries?month=${MONTH}`, { token: A.token })).data;
       const sum = (list) => list.reduce((total, x) => total + x.amountCents, 0);
       const before = sum(month.incomes) - sum(month.expenses);
@@ -478,11 +478,11 @@ describe('purchases from the bank', () => {
         assert.equal(after.carryOverCents, data.balanceCents + month.carryOverCents);
         return [data.investmentsCents, data.balanceCents];
       };
-      assert.deepEqual(await balances(), [103100, before - 500000]);
+      assert.deepEqual(await balances(), [103100, before - 103100]);
       await goal({ fixedCents: 50000, variableCents: 1000 });
       assert.deepEqual(await balances(), [103100, before - 103100]);
-      const { doneCents, plannedCents, portfolioCents } = month.contributions;
-      assert.deepEqual([doneCents, plannedCents, portfolioCents], [103100, 500000, 104000]);
+      const { doneCents, portfolioCents } = month.contributions;
+      assert.deepEqual([doneCents, portfolioCents], [103100, 104000]);
 
       fake.investments = [{ ...fund, id: randomUUID() }];
       fake.movements = { [fake.investments[0].id]: fake.movements[fund.id] };

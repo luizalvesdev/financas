@@ -1215,8 +1215,8 @@ export async function dashboard(hid: string, month: string): Promise<Dashboard> 
   const accountNames = new Map(accountRows.map((r) => [r.id, r.name]));
   const incomesCents = Number(incomeTotals[0].total);
   const expensesCents = Number(expenseTotals[0].total);
-  const { doneCents: investmentsCents, plannedCents, carryCents } = toContributions(month, [], contributed);
-  const balanceCents = incomesCents - expensesCents - plannedCents;
+  const { doneCents: investmentsCents, carryCents } = toContributions(month, [], contributed);
+  const balanceCents = incomesCents - expensesCents - investmentsCents;
   const spentByCategory = new Map(byCategory.map((r) => [r.key, Number(r.cents)]));
   const categoryIds = new Set([...spentByCategory.keys(), ...goals.keys()]);
 

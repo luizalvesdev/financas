@@ -115,9 +115,8 @@ export type Contribution = {
 
 export type Contributions = {
   items: Contribution[];
+  // What was invested in the month, which is what leaves its balance.
   doneCents: number;
-  // What leaves the month's balance: the goal until the month is over, or more if more was invested.
-  plannedCents: number;
   goal: ContributionGoal | null;
   // What the portfolio is worth today, or null when no bank is in it.
   portfolioCents: number | null;

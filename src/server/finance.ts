@@ -332,7 +332,8 @@ export async function listMonth(hid: string, month: string): Promise<MonthEntrie
     ...contributionQueries(hid, month),
   ]);
   const typed = investmentRows.map(toInvestment);
-  const { carryCents, ...contributions } = toContributions(month, typed, contributed);
+  const { carryCents, aheadCents, ...contributions } = toContributions(month, typed, contributed);
+  const expectedCents = aheadCents + unopenedCents(monthOf(today()), month, templates, occurrences);
   return {
     expenses: expenseRows.map(toExpense),
     incomes: incomeRows.map(toIncome),
@@ -340,7 +341,8 @@ export async function listMonth(hid: string, month: string): Promise<MonthEntrie
     contributions,
     carryOverCents: Number(incomesBefore[0].total) - Number(expensesBefore[0].total) - Number(investmentsBefore[0].total) - carryCents,
     balanceReset: resetRows.length > 0,
-    investedTotalCents: investedTotal(month, investedRows, templates, occurrences),
+    investedTotalCents: Number(investedRows[0].total) + unopenedCents(null, month, templates, occurrences),
+    projectedCents: contributions.portfolioCents !== null && expectedCents > 0 ? contributions.portfolioCents + expectedCents : null,
   };
 }
 
@@ -878,22 +880,24 @@ function investedTotalQueries(hid: string, month: string) {
   ] as const;
 }
 
-function investedTotal(
+// What the recurrences put in the months not opened yet, from `from` (or their start) to `month`.
+function unopenedCents(
+  from: string | null,
   month: string,
-  total: { total: string }[],
   templates: { id: string; amountCents: number; startsOn: string; endsOn: string | null }[],
   occurrences: { templateId: string | null; month: string | null }[],
 ): number {
   const end = monthEnd(month);
   const existing = new Set(occurrences.map((o) => `${o.templateId}:${o.month}`));
-  let pendingCents = 0;
+  let cents = 0;
   for (const t of templates) {
     const last = t.endsOn && t.endsOn < end ? monthOf(t.endsOn) : month;
-    for (let m = monthOf(t.startsOn); m <= last; m = addMonths(m, 1)) {
-      if (!existing.has(`${t.id}:${monthStart(m)}`)) pendingCents += t.amountCents;
+    const start = monthOf(t.startsOn);
+    for (let m = from && from > start ? from : start; m <= last; m = addMonths(m, 1)) {
+      if (!existing.has(`${t.id}:${monthStart(m)}`)) cents += t.amountCents;
     }
   }
-  return Number(total[0].total) + pendingCents;
+  return cents;
 }
 
 export async function listInvestments(hid: string, month: string): Promise<InvestmentsMonth> {
@@ -914,12 +918,12 @@ export async function listInvestments(hid: string, month: string): Promise<Inves
     ...contributionQueries(hid, month),
   ]);
   const typed = rows.map(toInvestment);
-  const { carryCents: _, ...contributions } = toContributions(month, typed, contributed);
+  const { carryCents: _, aheadCents: __, ...contributions } = toContributions(month, typed, contributed);
   return {
     investments: typed,
     contributions,
     monthCents: rows.reduce((sum, r) => sum + r.amountCents, 0),
-    totalCents: investedTotal(month, total, templates, occurrences),
+    totalCents: Number(total[0].total) + unopenedCents(null, month, templates, occurrences),
   };
 }
 

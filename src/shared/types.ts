@@ -111,11 +111,13 @@ export type Contribution = {
   memberId: string | null;
   // The bank it was read from, or null when typed by hand.
   bank: string | null;
+  // Comes from a recurrence: the part the purchases at the bank have not covered.
+  recurring: boolean;
 };
 
 export type Contributions = {
   items: Contribution[];
-  // What was invested in the month, which is what leaves its balance.
+  // What was invested in the month or is expected by a recurrence, which is what leaves its balance.
   doneCents: number;
   goal: ContributionGoal | null;
   // What the portfolio is worth today, or null when no bank is in it.
@@ -132,6 +134,8 @@ export type MonthEntries = {
   balanceReset: boolean;
   // Everything invested up to the end of the month, counting recurring months not opened yet.
   investedTotalCents: number;
+  // The portfolio of today plus what the recurrences expect until the end of the month. Null when they expect nothing.
+  projectedCents: number | null;
   contributions: Contributions;
 };
 

@@ -97,7 +97,8 @@ function MonthCard({ data }: { data: Contributions }) {
   const [editing, setEditing] = useState(false);
   const { goal, items, doneCents } = data;
   const sumOf = (group: Contribution['group']) => items.filter((i) => i.group === group).reduce((sum, i) => sum + i.amountCents, 0);
-  const typed = sumOf(null);
+  const recurring = items.filter((i) => i.recurring).reduce((sum, i) => sum + i.amountCents, 0);
+  const typed = sumOf(null) - recurring;
   const goalCents = goal && goal.fixedCents + goal.variableCents;
   const left = (goalCents ?? 0) - doneCents;
   return (
@@ -110,7 +111,7 @@ function MonthCard({ data }: { data: Contributions }) {
           <Txt size={13} color={c.text2}>
             {goalCents === null
               ? 'Defina quanto você quer investir por mês'
-              : `de ${formatMoney(goalCents)} de meta${left > 0 ? `, faltam ${formatMoney(left)}` : ', meta batida'}`}
+              : `de ${formatMoney(goalCents)} de meta${left > 0 ? `, faltam ${formatMoney(left)}` : recurring > 0 ? `, contando ${formatMoney(recurring)} da recorrência` : ', meta batida'}`}
           </Txt>
         </View>
         {!editing && <Button title={goal ? 'Mudar meta' : 'Definir meta'} variant="outline" size="sm" onPress={() => setEditing(true)} />}
@@ -121,6 +122,7 @@ function MonthCard({ data }: { data: Contributions }) {
           <GoalRow label="Fixo" cents={sumOf('fixo')} goalCents={goal.fixedCents} />
           <GoalRow label="Variável" cents={sumOf('variavel')} goalCents={goal.variableCents} />
           {typed !== 0 && <GoalRow label="Lançado à mão" cents={typed} goalCents={null} />}
+          {recurring !== 0 && <GoalRow label="Recorrente" cents={recurring} goalCents={null} />}
         </>
       )}
     </Card>
@@ -131,7 +133,7 @@ function Row({ item, first, owner }: { item: Contribution; first: boolean; owner
   const c = useColors();
   const actions = useEntryActions();
   const out = item.amountCents < 0;
-  const details = [item.bank ? (out ? 'Resgate ou venda' : 'Compra') : 'Lançado à mão', item.bank, owner];
+  const details = [item.bank ? (out ? 'Resgate ou venda' : 'Compra') : item.recurring ? 'Recorrente' : 'Lançado à mão', item.bank, owner];
   return (
     <Pressable
       // What came from the bank is not edited here.

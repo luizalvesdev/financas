@@ -484,6 +484,32 @@ describe('purchases from the bank', () => {
       const { doneCents, portfolioCents } = month.contributions;
       assert.deepEqual([doneCents, portfolioCents], [103100, 104000]);
 
+      // A recurrence is a forecast: what was bought at the bank takes its place instead of adding to it.
+      const recurrence = async (amountCents) => {
+        const res = await api('POST', 'investments', {
+          token: A.token,
+          body: { description: 'Aporte mensal', amountCents, investedOn: TODAY, memberId: A.member.id, recurring: true },
+        });
+        assert.equal(res.status, 201, res.text);
+        return res.data.id;
+      };
+      const drop = async (id) => {
+        await api('POST', `investments/${id}/stop-recurring`, { token: A.token });
+        await api('DELETE', `investments/${id}`, { token: A.token });
+      };
+      const typedNow = async () => (await contributions()).items.filter((i) => i.bank === null).map((i) => [i.amountCents, i.recurring]);
+      const small = await recurrence(50000);
+      assert.deepEqual(await balances(), [103100, before - 103100], 'the bank already covers it');
+      assert.deepEqual(await typedNow(), []);
+      const next = (await api('GET', `entries?month=${nextMonth}`, { token: A.token })).data;
+      assert.deepEqual([next.contributions.doneCents, next.projectedCents], [50000, 154000], 'nothing bought yet next month');
+      await drop(small);
+      const big = await recurrence(150000);
+      assert.deepEqual(await balances(), [150000, before - 150000], 'only what is missing is added');
+      assert.deepEqual(await typedNow(), [[46900, true]]);
+      await drop(big);
+      assert.deepEqual(await balances(), [103100, before - 103100]);
+
       fake.investments = [{ ...fund, id: randomUUID() }];
       fake.movements = { [fake.investments[0].id]: fake.movements[fund.id] };
       await sync();

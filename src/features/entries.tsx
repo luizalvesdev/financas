@@ -625,13 +625,10 @@ function DayList<T extends { id: string }>({
   );
 }
 
-function MonthStats({
-  totals,
-  data,
-}: {
-  totals: { incomeCents: number; expenseCents: number; paidCents: number; investmentCents: number };
-  data: MonthEntries | null;
-}) {
+type Totals = { incomeCents: number; expenseCents: number; paidCents: number; investmentCents: number };
+
+// `view` follows the filters. The balances only make sense for the whole month, so they use `totals`.
+function MonthStats({ totals, view, filtering, data }: { totals: Totals; view: Totals; filtering: boolean; data: MonthEntries | null }) {
   const c = useColors();
   const { month, changed } = useAppData();
   const ask = useConfirm();
@@ -640,6 +637,11 @@ function MonthStats({
   // Money put into investments leaves the balance, like an expense.
   const forecast = totals.incomeCents - totals.expenseCents - totals.investmentCents;
   const { goal = null, portfolioCents = null } = data?.contributions ?? {};
+  const wholeMonth = filtering ? (
+    <Txt size={12} color={c.text2} numberOfLines={1}>
+      Mês inteiro, sem filtro
+    </Txt>
+  ) : null;
   const toggleReset = async () => {
     const undo = Boolean(data?.balanceReset);
     const monthName = formatMonth(month).toLowerCase();
@@ -662,13 +664,13 @@ function MonthStats({
   };
   return (
     <>
-      <Stat label="Entradas" cents={totals.incomeCents} tone="income" />
-      <Stat label="Gastos do mês" cents={totals.expenseCents} />
-      <Stat label="Já pago" cents={totals.paidCents} />
-      <Stat label="A pagar" cents={totals.expenseCents - totals.paidCents} tone="warn" />
+      <Stat label="Entradas" cents={view.incomeCents} tone="income" />
+      <Stat label="Gastos do mês" cents={view.expenseCents} />
+      <Stat label="Já pago" cents={view.paidCents} />
+      <Stat label="A pagar" cents={view.expenseCents - view.paidCents} tone="warn" />
       <Stat
         label="Investido"
-        cents={totals.investmentCents}
+        cents={view.investmentCents}
         footer={
           data && (
             <View style={{ marginTop: 4 }}>
@@ -683,26 +685,39 @@ function MonthStats({
               <Txt size={15} weight={700} numeric numberOfLines={1}>
                 {formatMoney(portfolioCents ?? data.investedTotalCents)}
               </Txt>
+              {data.projectedCents !== null && (
+                <>
+                  <Txt size={12} color={c.text2} numberOfLines={1}>
+                    Carteira prevista
+                  </Txt>
+                  <Txt size={15} weight={700} numeric numberOfLines={1}>
+                    {formatMoney(data.projectedCents)}
+                  </Txt>
+                </>
+              )}
             </View>
           )
         }
       />
-      <Stat label="Saldo previsto" cents={forecast} tone="balance" />
+      <Stat label="Saldo previsto" cents={forecast} tone="balance" footer={wholeMonth} />
       <Stat
         label="Saldo com mês anterior"
         cents={forecast + (data?.carryOverCents ?? 0)}
         tone="balance"
         footer={
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 }}>
-            {data?.balanceReset && <Tag tone="ok">Saldo zerado</Tag>}
-            <Button
-              title={data?.balanceReset ? 'Desfazer' : 'Zerar saldo'}
-              size="sm"
-              variant="outline"
-              loading={resetting}
-              onPress={toggleReset}
-            />
-          </View>
+          <>
+            {wholeMonth}
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 }}>
+              {data?.balanceReset && <Tag tone="ok">Saldo zerado</Tag>}
+              <Button
+                title={data?.balanceReset ? 'Desfazer' : 'Zerar saldo'}
+                size="sm"
+                variant="outline"
+                loading={resetting}
+                onPress={toggleReset}
+              />
+            </View>
+          </>
         }
       />
       <ErrorNote>{resetError}</ErrorNote>
@@ -725,6 +740,7 @@ export function MobileEntries() {
   const active = [filters.category, filters.account, filters.member].filter(Boolean).length;
   const view = useFilteredEntries(data, filters);
   const totals = useFilteredEntries(data, EMPTY_FILTERS);
+  const filtering = JSON.stringify(filters) !== JSON.stringify(EMPTY_FILTERS);
   const selecting = selection.selected.size > 0;
   const selectedCents = view.expenses.filter((e) => selection.has(e.id)).reduce((s, e) => s + e.amountCents, 0);
   const groups = [
@@ -816,7 +832,7 @@ export function MobileEntries() {
         ) : (
           <>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.md }}>
-              <MonthStats totals={totals} data={data} />
+              <MonthStats totals={totals} view={view} filtering={filtering} data={data} />
             </View>
 
             <Card padded={false}>
@@ -1144,7 +1160,7 @@ export function DesktopEntries() {
           ))
         ) : (
           <>
-            <MonthStats totals={totals} data={data} />
+            <MonthStats totals={totals} view={view} filtering={filtering} data={data} />
           </>
         )}
       </View>
